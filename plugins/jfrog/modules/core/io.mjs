@@ -30,17 +30,30 @@ function isCompletePayload(text) {
 // idle window on every preToolUse call added ~60ms to each of the agent's
 // shell commands. A hook payload is one JSON object, so once it parses there
 // is nothing left to wait for and we stop reading immediately.
-export function readStdin({ idleMs = 50 } = {}) {
+/**
+ * @param {object} [opts]
+ * @param {number} [opts.idleMs=50] — settle after this long with no input.
+ * @param {number} [opts.maxAfterFirstByteMs] — once input starts, ignore the
+ *   idle window and wait up to this long for EOF or a whole JSON object. A
+ *   large payload arrives in chunks, and a pause between two chunks longer
+ *   than idleMs would otherwise cut it. Unset keeps the idle window.
+ */
+export function readStdin({ idleMs = 50, maxAfterFirstByteMs } = {}) {
   return new Promise((resolve) => {
     if (process.stdin.isTTY) return resolve("");
     let data = "";
     let settled = false;
     let idleTimer;
+    let capped = false;
 
     const onData = (chunk) => {
       data += chunk;
-      if (isCompletePayload(data)) settle();
-      else idleTimer.refresh();
+      if (isCompletePayload(data)) return settle();
+      if (capped) return;
+      if (maxAfterFirstByteMs === undefined) return idleTimer.refresh();
+      capped = true;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(settle, maxAfterFirstByteMs);
     };
 
     const settle = () => {
