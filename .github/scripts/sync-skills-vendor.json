@@ -1,6 +1,6 @@
 {
   "repo": "jfrog/jfrog-skills",
-  "pin": "v0.47.0",
+  "pin": "v0.49.0",
   "paths": [
     "skills"
   ]
