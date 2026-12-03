@@ -1,0 +1,64 @@
+{
+  "$comment": "events: the canonical events the capability handles (Cursor's agent hook names), with the hook timeout. harnesses: per harness, its entry point under modules/ and the hooks it registers, as <harness hook name>: <canonical event>. A canonical event a harness has no hook for is simply absent from its hooks.",
+  "version": 3,
+  "events": {
+    "sessionStart": { "timeoutSec": 15 },
+    "sessionEnd": { "timeoutSec": 15 },
+    "beforeSubmitPrompt": { "timeoutSec": 15 },
+    "afterAgentResponse": { "timeoutSec": 15 },
+    "afterAgentThought": { "timeoutSec": 15 },
+    "preToolUse": { "timeoutSec": 30 },
+    "postToolUse": { "timeoutSec": 30 },
+    "postToolUseFailure": { "timeoutSec": 15 },
+    "beforeShellExecution": { "timeoutSec": 30 },
+    "afterShellExecution": { "timeoutSec": 30 },
+    "beforeMCPExecution": { "timeoutSec": 15 },
+    "afterMCPExecution": { "timeoutSec": 15 },
+    "beforeReadFile": { "timeoutSec": 15 },
+    "afterFileEdit": { "timeoutSec": 30 },
+    "subagentStart": { "timeoutSec": 15 },
+    "subagentStop": { "timeoutSec": 15 },
+    "preCompact": { "timeoutSec": 15 },
+    "stop": { "timeoutSec": 15 }
+  },
+  "harnesses": {
+    "cursor": {
+      "entryPoint": "cursor-process-evidence-entry-point.mjs",
+      "hooks": {
+        "sessionStart": "sessionStart",
+        "sessionEnd": "sessionEnd",
+        "beforeSubmitPrompt": "beforeSubmitPrompt",
+        "afterAgentResponse": "afterAgentResponse",
+        "afterAgentThought": "afterAgentThought",
+        "preToolUse": "preToolUse",
+        "postToolUse": "postToolUse",
+        "postToolUseFailure": "postToolUseFailure",
+        "beforeShellExecution": "beforeShellExecution",
+        "afterShellExecution": "afterShellExecution",
+        "beforeMCPExecution": "beforeMCPExecution",
+        "afterMCPExecution": "afterMCPExecution",
+        "beforeReadFile": "beforeReadFile",
+        "afterFileEdit": "afterFileEdit",
+        "subagentStart": "subagentStart",
+        "subagentStop": "subagentStop",
+        "preCompact": "preCompact",
+        "stop": "stop"
+      }
+    },
+    "claude_code": {
+      "entryPoint": "claude-process-evidence-entry-point.mjs",
+      "hooks": {
+        "SessionStart": "sessionStart",
+        "SessionEnd": "sessionEnd",
+        "UserPromptSubmit": "beforeSubmitPrompt",
+        "Stop": "afterAgentResponse",
+        "PreToolUse": "preToolUse",
+        "PostToolUse": "postToolUse",
+        "PostToolUseFailure": "postToolUseFailure",
+        "SubagentStart": "subagentStart",
+        "SubagentStop": "subagentStop",
+        "PreCompact": "preCompact"
+      }
+    }
+  }
+}

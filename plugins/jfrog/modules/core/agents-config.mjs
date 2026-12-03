@@ -33,6 +33,13 @@ const TEMPLATE_PATH = path.join(
 
 const DEFAULT_LOG_LEVEL = "info";
 const DEFAULT_CACHE_TTL_DAYS = 7;
+const DEFAULT_RETENTION_DAYS = 30;
+const DEFAULT_DEV_CHECK_INTERVAL_MIN = 120;
+const MIN_DEV_CHECK_INTERVAL_MIN = 1;
+const MAX_DEV_CHECK_INTERVAL_MIN = 24 * 60;
+const MAX_RETENTION_DAYS = 365;
+// Config sections whose own `logLevel` may override the global one.
+const LOG_SCOPES = new Set(["processEvidence"]);
 const AGENTS_CONFIG_LOCK_STALE_MS = 30_000;
 const AGENTS_CONFIG_LOCK_WAIT_MS = 1_000;
 const AGENTS_CONFIG_LOCK_POLL_MS = 25;
@@ -273,12 +280,16 @@ export function getAgentsConfigSection(name) {
   return section && typeof section === "object" ? section : null;
 }
 
-/** @returns {{ logLevel: string, packageResolution: object, telemetry: { enabled: boolean } }} merged with documented defaults */
+/** @returns {{ logLevel: string, packageResolution: object, telemetry: { enabled: boolean }, processEvidence: object }} merged with documented defaults */
 export function loadAgentsConfig() {
   const file = readAgentsConfigRaw() ?? {};
   const pr =
     file.packageResolution && typeof file.packageResolution === "object"
       ? file.packageResolution
+      : {};
+  const pe =
+    file.processEvidence && typeof file.processEvidence === "object"
+      ? file.processEvidence
       : {};
   const defaultGlobalRepos =
     pr.defaultGlobalRepos && typeof pr.defaultGlobalRepos === "object"
@@ -298,6 +309,43 @@ export function loadAgentsConfig() {
       autoSetup: normalizeAutoSetup(pr.autoSetup),
     },
     telemetry: { enabled: normalizeTelemetryEnabled(telemetry.enabled) },
+    processEvidence: {
+      // Off unless explicitly true: the dev install turns it on.
+      enabled: pe.enabled === true,
+      // null = unset; getScopedLogLevel falls back to the global logLevel.
+      logLevel: normalizeLogLevel(pe.logLevel, null),
+      logUpload: normalizeLogUpload(pe.logUpload),
+      ignoreCwdPrefixes: normalizeStringList(pe.ignoreCwdPrefixes),
+      retentionDays: normalizeRetentionDays(pe.retentionDays),
+      jfrogPlatformUrl: normalizeJfrogPlatformUrl(pe.jfrogPlatformUrl),
+      devMode: normalizeDevMode(pe.devMode),
+    },
+  };
+}
+
+/**
+ * `processEvidence.devMode`: self-update of a dev checkout from its git
+ * remote. `autoUpdate` is off unless exactly true; a null `branch` means the
+ * branch the checkout is on. `anonymousUpload` is off unless exactly true: it
+ * allows uploads without credentials when no jf server has the
+ * `jfrogPlatformUrl`.
+ */
+function normalizeDevMode(raw) {
+  const dm = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const branch = typeof dm.branch === "string" ? dm.branch.trim() : "";
+  const interval = dm.checkIntervalMin;
+  return {
+    autoUpdate: dm.autoUpdate === true,
+    anonymousUpload: dm.anonymousUpload === true,
+    branch: branch || null,
+    checkIntervalMin:
+      typeof interval === "number" && Number.isFinite(interval)
+        ? clampInt(
+            interval,
+            MIN_DEV_CHECK_INTERVAL_MIN,
+            MAX_DEV_CHECK_INTERVAL_MIN,
+          )
+        : DEFAULT_DEV_CHECK_INTERVAL_MIN,
   };
 }
 
@@ -417,6 +465,18 @@ export function getGlobalLogLevel() {
 }
 
 /**
+ * Log level for one config section (e.g. "processEvidence"): its own
+ * `logLevel` when set and valid, else the global `logLevel`. Only sections in
+ * LOG_SCOPES are consulted; any other scope gets the global level.
+ * @param {string} [scope]
+ */
+export function getScopedLogLevel(scope) {
+  const config = loadAgentsConfig();
+  if (!LOG_SCOPES.has(scope)) return config.logLevel;
+  return config[scope]?.logLevel || config.logLevel;
+}
+
+/**
  * Package types the admin declares globally. Workspace overlay may add
  * additional governed types for the session (see governedPackageTypes), but
  * autoSetup never runs for workspace-only types.
@@ -448,10 +508,66 @@ function normalizeTelemetryEnabled(raw) {
   );
 }
 
-function normalizeLogLevel(level) {
+function normalizeLogLevel(level, fallback = DEFAULT_LOG_LEVEL) {
   const s = typeof level === "string" ? level.toLowerCase() : "";
   const allowed = new Set(["silent", "debug", "info", "warn", "error"]);
-  return allowed.has(s) ? s : DEFAULT_LOG_LEVEL;
+  return allowed.has(s) ? s : fallback;
+}
+
+/** `processEvidence.enabled`: hooks and the git watcher do nothing unless true. */
+export function isProcessEvidenceEnabled() {
+  return loadAgentsConfig().processEvidence.enabled;
+}
+
+/**
+ * `processEvidence.logUpload`: "auto" uploads log chunks; anything else,
+ * unset included, is "off". The log holds local paths and other
+ * capabilities' lines, so it leaves the machine only when turned on.
+ */
+function normalizeLogUpload(raw) {
+  return typeof raw === "string" && raw.toLowerCase() === "auto"
+    ? "auto"
+    : "off";
+}
+
+/** Trimmed non-blank strings; anything that is not an array is []. */
+function normalizeStringList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((s) => typeof s === "string" && s.trim())
+    .map((s) => s.trim());
+}
+
+/**
+ * `processEvidence.retentionDays`: a positive number of days, rounded to whole
+ * days within 1..MAX_RETENTION_DAYS; anything else is the default.
+ */
+function normalizeRetentionDays(days) {
+  if (typeof days !== "number" || !Number.isFinite(days) || days <= 0) {
+    return DEFAULT_RETENTION_DAYS;
+  }
+  return clampInt(days, 1, MAX_RETENTION_DAYS);
+}
+
+/** Rounded to a whole number, then held within [min, max]. */
+function clampInt(n, min, max) {
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/**
+ * `processEvidence.jfrogPlatformUrl`: a JFrog Platform http(s) URL without a
+ * trailing `/` or `/artifactory`. Anything else is null (uploads use the jf
+ * server).
+ */
+export function normalizeJfrogPlatformUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const url = raw
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/artifactory$/i, "")
+    .replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/\s]+(\/\S*)?$/i.test(url)) return null;
+  return url;
 }
 
 function normalizeCacheTtlDays(days) {

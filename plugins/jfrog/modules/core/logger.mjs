@@ -5,11 +5,18 @@
 //
 // One line per event, append-only, sync writes so short-lived hook processes
 // flush before exit. Tail with `make logs` / `tail -F ~/.jfrog/logs/agent-hooks.log`.
+// Hooks, the git watcher and the publish worker all write here. At
+// MAX_LOG_BYTES the file rolls to agent-hooks.log.<UTC timestamp>, e.g.
+// agent-hooks.log.2025-12-04.10-39-25.6053 (seconds to 1/10000); the newest
+// MAX_ROTATED_LOGS rolled files are kept.
 //
 // Errors from the logger itself are swallowed — a misbehaving log MUST NOT
 // break the hook (otherwise the agent session breaks).
 //
-// Log level: `logLevel` in ~/.jfrog/agents-conf.json (default info).
+// Log level: `logLevel` in ~/.jfrog/agents-conf.json (default info). A logger
+// created with { scope: "processEvidence" } uses `processEvidence.logLevel`
+// when set, else the global level. The level is re-read at most every 30 s,
+// so a long-lived process (the git watcher) follows config edits.
 // Undocumented; for test isolation only — not a customer-facing control:
 // JFROG_AGENT_HOOKS_LOG_FILE overrides the log path.
 //
@@ -21,13 +28,21 @@
 //   warn    recoverable issues (unresolved repo, conflict, fallback)
 //   error   unexpected failures (caught exceptions, IO errors)
 
-import { mkdirSync, appendFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { performance } from "node:perf_hooks";
 import { randomBytes } from "node:crypto";
 
-import { getGlobalLogLevel } from "./agents-config.mjs";
+import { getScopedLogLevel } from "./agents-config.mjs";
 
 function defaultLogFile() {
   return path.join(homedir(), ".jfrog", "logs", "agent-hooks.log");
@@ -35,6 +50,69 @@ function defaultLogFile() {
 
 function logFile() {
   return process.env.JFROG_AGENT_HOOKS_LOG_FILE || defaultLogFile();
+}
+
+const MAX_LOG_BYTES = 10 * 1024 * 1024;
+const MAX_ROTATED_LOGS = 5;
+const ROTATED_SUFFIX = /^\.\d{4}-\d{2}-\d{2}\.\d{2}-\d{2}-\d{2}\.\d{4}$/;
+
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+
+/**
+ * Rolled-over name for `file`: `<file>.YYYY-MM-DD.HH-MM-SS.ffff` in UTC, the
+ * same clock as the log lines. Fixed width, so names sort by time.
+ * @param {string} file
+ * @param {number} [nowMs] epoch ms; may carry a fraction
+ */
+export function rotatedLogName(
+  file,
+  nowMs = performance.timeOrigin + performance.now(),
+) {
+  const tenths = Math.round(nowMs * 10); // 1/10 ms, one rounding for both parts
+  const d = new Date(Math.floor(tenths / 10));
+  const frac = tenths % 10000;
+  return (
+    `${file}.${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` +
+    `.${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}-${pad(d.getUTCSeconds())}` +
+    `.${pad(frac, 4)}`
+  );
+}
+
+/** Rolled-over copies of `file` (see rotatedLogName), newest first. */
+export function rotatedLogFiles(file) {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter(
+      (n) => n.startsWith(base) && ROTATED_SUFFIX.test(n.slice(base.length)),
+    )
+    .sort()
+    .reverse()
+    .map((n) => path.join(dir, n));
+}
+
+// Concurrent writers may race the rename; the loser's rename fails or rolls a
+// near-empty file under its own timestamp. Either way no writer breaks.
+function rotateIfFull(file) {
+  try {
+    if (statSync(file).size < MAX_LOG_BYTES) return;
+    renameSync(file, rotatedLogName(file));
+  } catch {
+    return; // missing file or lost the race — nothing to rotate
+  }
+  for (const old of rotatedLogFiles(file).slice(MAX_ROTATED_LOGS)) {
+    try {
+      unlinkSync(old);
+    } catch {
+      // another writer pruned it first
+    }
+  }
 }
 
 // `silent` is a sentinel above every numeric level — nothing matches it.
@@ -47,16 +125,38 @@ const LEVELS = {
   silent: 1000,
 };
 
-let minLevelResolved = false;
-let minLevel = LEVELS.info;
-let disabled = false;
+const LEVEL_RESOLVE_MS = 30_000;
 
-function resolveMinLevel() {
-  if (minLevelResolved) return;
-  minLevelResolved = true;
-  const envLevel = getGlobalLogLevel();
-  minLevel = LEVELS[envLevel] ?? LEVELS.info;
-  disabled = minLevel >= LEVELS.silent;
+// scope ("" = global) -> { level, num, resolvedAtMs }
+const levelCache = new Map();
+
+function resolveLevel(scope = "") {
+  const now = Date.now();
+  const hit = levelCache.get(scope);
+  if (hit && now - hit.resolvedAtMs < LEVEL_RESOLVE_MS) return hit;
+  let level = "info";
+  try {
+    level = getScopedLogLevel(scope || undefined);
+  } catch {
+    // unreadable config — keep the default
+  }
+  const entry = {
+    level,
+    num: LEVELS[level] ?? LEVELS.info,
+    resolvedAtMs: now,
+  };
+  levelCache.set(scope, entry);
+  return entry;
+}
+
+/** Drop cached levels so the next write re-reads agents-conf.json (tests). */
+export function resetLogLevelCache() {
+  levelCache.clear();
+}
+
+/** Current min level name for a logger scope (re-read at most every 30 s). */
+export function effectiveLogLevel(scope) {
+  return resolveLevel(scope).level;
 }
 
 // Short trace id per process — lets you correlate a single hook invocation's
@@ -156,11 +256,11 @@ function bracketPrefixes(kv) {
   return `[${ide}]  [${sess}]  [${trace}]`;
 }
 
-function write(level, component, message, kv) {
-  resolveMinLevel();
-  if (disabled) return;
+function write(level, component, message, kv, scope) {
+  const min = resolveLevel(scope).num;
+  if (min >= LEVELS.silent) return;
   const num = LEVELS[level] ?? LEVELS.info;
-  if (num < minLevel) return;
+  if (num < min) return;
 
   const ts = new Date().toISOString();
   const lvl = fitCol(level.toUpperCase(), COL_LEVEL);
@@ -188,20 +288,29 @@ function write(level, component, message, kv) {
 
   try {
     ensureDir();
-    appendFileSync(logFile(), line);
+    const file = logFile();
+    rotateIfFull(file);
+    appendFileSync(file, line);
   } catch {
     // swallow — the hook must keep working
   }
 }
 
-export function createLogger(component) {
+/**
+ * @param {string} component
+ * @param {{ scope?: string }} [opts] scope = agents-conf.json section whose
+ *   `logLevel` overrides the global one (e.g. "processEvidence")
+ */
+export function createLogger(component, opts = {}) {
+  const scope = opts.scope || "";
   return {
-    debug: (msg, kv) => write("debug", component, msg, kv),
-    info: (msg, kv) => write("info", component, msg, kv),
-    warn: (msg, kv) => write("warn", component, msg, kv),
-    error: (msg, kv) => write("error", component, msg, kv),
-    event: (msg, kv) => write("event", component, msg, kv),
-    child: (sub) => createLogger(`${component}/${sub}`),
+    debug: (msg, kv) => write("debug", component, msg, kv, scope),
+    info: (msg, kv) => write("info", component, msg, kv, scope),
+    warn: (msg, kv) => write("warn", component, msg, kv, scope),
+    error: (msg, kv) => write("error", component, msg, kv, scope),
+    event: (msg, kv) => write("event", component, msg, kv, scope),
+    isDebug: () => resolveLevel(scope).num <= LEVELS.debug,
+    child: (sub) => createLogger(`${component}/${sub}`, opts),
   };
 }
 
