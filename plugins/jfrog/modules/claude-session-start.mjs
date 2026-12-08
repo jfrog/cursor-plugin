@@ -20,7 +20,8 @@ import {
   parseWorkspaceRoots,
 } from "./core/io.mjs";
 import { setLogContext, createLogger } from "./core/logger.mjs";
-import { startTelemetry } from "./core/telemetry-runner.mjs";
+import { reportLifecycleEvent } from "./core/jfrog-telemetry.mjs";
+import { hooksPackageVersion } from "./core/jf-user-agent.mjs";
 
 const HARNESS_ID = "claude_code";
 const log = createLogger("session-start");
@@ -74,7 +75,10 @@ async function main() {
   // After the harness check, so a payload identified as another harness never
   // reports as claude_code (an unidentified one still does). Returns at once;
   // the send runs in its own process.
-  startTelemetry(HARNESS_ID);
+  reportLifecycleEvent({
+    harness: HARNESS_ID,
+    hooksVersion: hooksPackageVersion(),
+  });
   const text = await runCapability(capability, {
     ide: HARNESS_ID,
     sessionId,

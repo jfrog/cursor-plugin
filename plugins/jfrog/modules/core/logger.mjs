@@ -222,6 +222,20 @@ function shortId(s) {
   return String(s).split("-")[0].slice(0, 8);
 }
 
+// Control characters and Unicode line breaks, escaped so that a logged value
+// can never start a line of its own (as jfrog-telemetry.mjs does).
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const NAMED_ESCAPES = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+
+function escapeControl(s) {
+  return s.replace(
+    CONTROL_CHARS,
+    (c) =>
+      NAMED_ESCAPES[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 function formatKV(kv) {
   if (!kv) return "";
   const parts = [];
@@ -229,7 +243,9 @@ function formatKV(kv) {
     if (v === undefined || v === null) continue;
     const s = typeof v === "string" ? v : JSON.stringify(v);
     const needsQuote = /[\s="']/.test(s);
-    const escaped = s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const escaped = escapeControl(
+      s.replace(/\\/g, "\\\\").replace(/"/g, '\\"'),
+    );
     parts.push(`${k}=${needsQuote ? `"${escaped}"` : escaped}`);
   }
   return parts.length ? " " + parts.join(" ") : "";
@@ -241,7 +257,7 @@ function formatKVLines(kv, indent = "  ") {
   for (const [k, v] of Object.entries(kv)) {
     if (v === undefined || v === null) continue;
     const s = typeof v === "string" ? v : JSON.stringify(v);
-    lines.push(`${indent}${k}: ${s}`);
+    lines.push(`${indent}${k}: ${escapeControl(s)}`);
   }
   return lines.length ? `\n${lines.join("\n")}` : "";
 }
@@ -250,8 +266,11 @@ function bracketPrefixes(kv) {
   // Bracketed columns in fixed order: [ide] [sess:xxxx] [trace:xxxx]
   // Each inner value is padded/truncated to a fixed width by fitCol so the
   // brackets themselves always land at the same byte column.
-  const ide = fitCol(kv.ide ?? "-", COL_IDE);
-  const sess = fitCol(`sess:${shortId(kv.sessionId) || "-"}`, COL_SESSION);
+  const ide = fitCol(escapeControl(String(kv.ide ?? "-")), COL_IDE);
+  const sess = fitCol(
+    escapeControl(`sess:${shortId(kv.sessionId) || "-"}`),
+    COL_SESSION,
+  );
   const trace = fitCol(`trace:${kv.trace || "-"}`, COL_TRACE);
   return `[${ide}]  [${sess}]  [${trace}]`;
 }
@@ -281,10 +300,11 @@ function write(level, component, message, kv, scope) {
 
   // EVENT summaries (sessionStart / preToolUse) use a short header plus one
   // field per indented line — much easier to scan than a long k=v tail.
+  const msg = escapeControl(String(message));
   const line =
     level === "event"
-      ? `${ts}  ${lvl}  ${comp}  ${prefix}  ${message}${formatKVLines(tailKv)}\n`
-      : `${ts}  ${lvl}  ${comp}  ${prefix}  ${message}${formatKV(tailKv)}\n`;
+      ? `${ts}  ${lvl}  ${comp}  ${prefix}  ${msg}${formatKVLines(tailKv)}\n`
+      : `${ts}  ${lvl}  ${comp}  ${prefix}  ${msg}${formatKV(tailKv)}\n`;
 
   try {
     ensureDir();
