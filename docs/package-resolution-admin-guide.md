@@ -53,13 +53,12 @@ If `jf` is missing or has no usable configured server, the feature stays in **pe
 
 All Agent Package Resolution admin settings live in a single JSON file on the developer machine:
 
-```
-~/.jfrog/agents-conf.json
-```
+- macOS/Linux: `~/.jfrog/agents-conf.json`
+- Windows: `%USERPROFILE%\.jfrog\agents-conf.json`
 
 | Property              | Description                                                                      |
 | --------------------- | -------------------------------------------------------------------------------- |
-| **Scope**             | Per user profile (`$HOME`)                                                       |
+| **Scope**             | Per user profile (`$HOME` or `%USERPROFILE%`)                                    |
 | **Written by**        | Administrators (MDM, golden image, manual edit) or auto-created on first session |
 | **Read by**           | JFrog plugin session hooks on every agent session start                          |
 | **Never overwritten** | If the file already exists, the plugin does not replace it                       |
@@ -88,6 +87,40 @@ This lets organizations **pre-deploy** their own `agents-conf.json` (via MDM, An
 | absent             | Offer only when the file still matches a shipped scaffold fingerprint; a hand-edited file stays silent |
 
 Per-type durable declines live in `~/.jfrog/skills-cache/apr-onboarding-v1.json` (not in `agents-conf.json`).
+
+Throughout this guide, `~/.jfrog/...` means the current user-profile `.jfrog`
+directory. On Windows, substitute `%USERPROFILE%\.jfrog\...`; the JSON schema
+and filenames are identical on every platform.
+
+### Windows verification (PowerShell)
+
+Confirm that the executables and profile config are visible to the same
+Windows user that launches the IDE. `jf` can be the native `jf.exe` or the
+`jf.cmd` that `npm install -g jfrog-cli-v2-jf` puts on PATH. When PATH has
+both, the hooks use the first `jf.exe`, even if npm's folder comes first. A
+plain `jf` in the terminal, and the jfrog skills, take whichever comes first
+(in PowerShell often npm's `jf.ps1`), so check the `jf` the hooks run:
+
+```powershell
+Get-Command node.exe
+$jf = (Get-Command jf.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $jf) { $jf = (Get-Command jf.cmd -ErrorAction Stop | Select-Object -First 1).Source }
+$jf
+& $jf --version
+& $jf config show
+Test-Path "$env:USERPROFILE\.jfrog\agents-conf.json"
+```
+
+If that `jf.exe` is older than the one npm installed, update or remove it.
+
+The resolver cache is
+`%USERPROFILE%\.jfrog\skills-cache\package-resolution.json`, the eager-setup
+receipt is
+`%USERPROFILE%\.jfrog\skills-cache\package-setup-v2.json`, and hook logs are
+written to `%USERPROFILE%\.jfrog\logs\agent-hooks.log`. After installing or
+changing a hook, use `Ctrl+Shift+P` → **Developer: Reload Window** in Cursor,
+start a new Claude Code or VS Code Copilot session, or restart Codex and
+re-trust `/hooks` if the SessionStart command changed.
 
 ### Consent Enable (developer chat flow)
 
@@ -122,9 +155,17 @@ node <plugin>/modules/package-resolution/scripts/print-policy.mjs
 `set-repo` changes that one entry for every project on the machine. It refuses, and leaves the file as it was, when:
 
 - the current key works in sessions (including a non-virtual repo of the right type, or a repo with no package type);
-- the current key could not be checked (401/403, server error, unreachable): fix `jf` credentials or connectivity instead;
+- the current key could not be checked (401/403, server error, unreachable): fix `jf` credentials or connectivity instead. An HTTP 400 is different: the server answered, but did not find or accept the key. Check that the default server is the right one (below); if it is, correct the key in `defaultGlobalRepos` by hand;
 - the new key is not a virtual repository of that package type, or contains characters other than letters, digits, `.`, `_`, `-`;
 - Agent Package Resolution is off, including under `JF_AGENT_PACKAGE_RESOLUTION_DISABLE=1`.
+
+The keys carry no server: sessions check them on the `jf` default server, which the policy names in a **Checked on** line. When the keys exist on another JFrog server, `set-repo` is the wrong fix. Make that server the default (`jf config use <server-id>`), then run `print-policy.mjs`. For a missing key the policy tells the agent to ask you about this before any Repair. For an HTTP 400 there is no Repair: an **Other server?** line sends the agent to the setup skill's "Key on another server" section, which asks you about the server and keeps the key. The agent never switches servers itself.
+
+### Usage telemetry
+
+Agent Package Resolution may report a small usage event while you set it up or repair it, so JFrog can see how many setups and repairs succeed. It is sent like every [usage event](plugin-telemetry.md) and never carries a repository key, package type, path or user name. See [Telemetry](plugin-telemetry.md).
+
+Opt out the same way as for all plugin telemetry: `JF_AGENT_TELEMETRY_DISABLE=1` or `DO_NOT_TRACK=1` in the environment, or `"telemetry": { "enabled": false }` in `~/.jfrog/agents-conf.json`. See [Turn telemetry off](plugin-telemetry.md#turn-telemetry-off). A plugin built from an unreleased checkout reports nothing unless `JF_AGENT_TELEMETRY_DEV=1` is set.
 
 ### Shipped default template
 
@@ -260,7 +301,7 @@ The injected `package-resolution.md` template includes hard rules the agent must
 | Unresolved PM         | Decision step 1 — do not run the original command; invoke setup first                                                                                                                                                           |
 | 401/403               | Decision step 6 — setup skill; never raw `docker login` / `npm login` / `pip config`                                                                                                                                            |
 | No public bypass      | Refuse; offer the **next allowed Decision step** (not a rewrite that step 4 forbids)                                                                                                                                            |
-| No delegation bypass  | Refuse launching a child agent unless it receives trusted `sessionStart` injection of this policy                                                                                                                               |
+| No delegation bypass  | Refuse launching a child agent unless it receives trusted `sessionStart` injection of this policy; the refusal names the governed installs in the child's task                                                                                                                               |
 | Agent Guard bootstrap | Exception to Decision step 4 **and** hard rule #7: installing `@jfrog/agent-guard` alone may keep that package's specified registry even when a governed manifest is unbound                                                    |
 | Docker                | Rewrite bare and public-host `docker pull` refs with the resolved JFrog docker row; leave `localhost` and private/internal hosts unchanged                                                                                      |
 | Manifest unbound      | Decision step 4 — durable `jf setup` + workspace binding before treating the install as done when a **governed** manifest is present and autoSetup did not already handle the PM                                                |
@@ -276,6 +317,12 @@ All keys are optional. Unknown keys are ignored.
 | Key        | Default | Description                                                                                               |
 | ---------- | ------- | --------------------------------------------------------------------------------------------------------- |
 | `logLevel` | `info`  | Hook log verbosity: `silent`, `debug`, `info`, `warn`, `error`. Log file: `~/.jfrog/logs/agent-hooks.log` |
+
+### `telemetry`
+
+| Key       | Default | Description                                                                                                                  |
+| --------- | ------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `enabled` | `true`  | `false`, or the string `"false"` in any letter case, turns plugin telemetry off; see [Plugin telemetry](plugin-telemetry.md) |
 
 ### `packageResolution`
 
@@ -507,15 +554,33 @@ Workspace values win over `agents-conf.json` for matching types during that sess
 
 ---
 
+## Confirm it's installed
+
+The hooks live inside the plugin. You won't find them in `~/.claude/settings.json`, `~/.claude/hooks/`, or `~/.cursor/hooks.json`.
+
+1. **Restart the agent or open a new chat** after installing or updating the plugin. The hook runs only at session start, so it does nothing until then.
+2. **Check the status file.** Every session start rewrites `~/.jfrog/skills-cache/apr-status-v1.json`:
+   - `lastFiredAt` — the last time the hook ran.
+   - `mode` — `routing`, `pending`, or `off`. In `pending`, `cause` says why the JFrog CLI identity isn't usable: `jf-not-installed`, `jf-not-configured`, `jf-unsupported-auth`, `jf-auth-failed` (token rejected), or `insecure-url`.
+   - `types` — empty unless `mode` is `routing`. In routing, each governed package type with its resolved repository (`null` when it couldn't be resolved) and, under `setup`, the `jf setup` result per package manager as recorded when the session started. A setup still running in the background shows up in the next session's file.
+
+   No file means the hook hasn't run since install (restart the agent), `JF_AGENT_PACKAGE_RESOLUTION_DISABLE=1` is set, or the file couldn't be written (a WARN in `~/.jfrog/logs/agent-hooks.log` says why).
+3. **On first use**, when a package type isn't set up yet, the agent tells you "JFrog Agent Package Resolution is installed on this machine" the first time it's about to install that type, and offers to set it up.
+
+The status file records what APR did. It doesn't re-check your package-manager configuration, so a registry changed by hand after setup still shows the original result.
+
+---
+
 ## Troubleshooting
 
 | Symptom                                 | What to check                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not sure the plugin is running          | See [Confirm it's installed](#confirm-its-installed): restart the agent, then check `lastFiredAt` and `mode` in `~/.jfrog/skills-cache/apr-status-v1.json`                                                                                                                                                                                                   |
 | No routing policy in the agent          | `packageResolution.enabled` is `true` in `~/.jfrog/agents-conf.json`, then run `node <plugin>/modules/package-resolution/scripts/print-policy.mjs` to load the policy                                                                                                                                                                                          |
 | “Routing not ready” notice              | Install and configure `jf` (`jf config add`). Env vars alone (`JFROG_ACCESS_TOKEN`, `JFROG_URL`) will **not** clear this. Optional: set `JFROG_PLATFORM_URL` so the notice shows your platform hostname. After configuring `jf`, run the notice's refresh command (`node <plugin>/modules/package-resolution/scripts/print-policy.mjs`) or start a new session |
 | Policy still off despite enabled config | `JF_AGENT_PACKAGE_RESOLUTION_DISABLE=1` in the IDE environment                                                                                                                                                                                                                                                                                                 |
 | `enabled: false` keeps turning back on  | Update **every** JFrog plugin on the machine (Claude Code, Cursor, VS Code Copilot, Codex): they share this file, and an older one still turns it back on each session. Until all are updated, set both `"enabled": false` and `"onboardingPrompt": "off"` — every plugin version leaves that file off. To stop it on one machine right away, set `JF_AGENT_PACKAGE_RESOLUTION_DISABLE=1` |
-| `<type> is BLOCKED — not routed`        | An admin `defaultGlobalRepos` key failed verification; the line names the cause. Missing or wrong package type: follow the policy's **Repair** note (pick a virtual repo, the agent runs `configure.mjs set-repo`) — see [Fixing a BLOCKED package type](#fixing-a-blocked-package-type). 401/403 or unreachable: fix `jf` credentials or connectivity; the key is kept. A failed key is re-checked after about an hour. Example keys (`npm-virtual`, `docker-virtual`, …) from an old plugin default are removed once a session can confirm they are missing, including when Artifactory answers HTTP 400 for that example key. A 400 on any other key is kept |
+| `<type> is BLOCKED — not routed`        | An admin `defaultGlobalRepos` key failed verification; the line names the cause. Missing or wrong package type: follow the policy's **Repair** note (pick a virtual repo, the agent runs `configure.mjs set-repo`) — see [Fixing a BLOCKED package type](#fixing-a-blocked-package-type). 401/403 or unreachable: fix `jf` credentials or connectivity; the key is kept. A failed key is re-checked after about an hour. Example keys (`npm-virtual`, `docker-virtual`, …) from an old plugin default are removed once a session can confirm they are missing, including when Artifactory answers HTTP 400 for that example key. A 400 on any other key is kept. A **Checked on** line names the `jf` default server the keys were checked on; the keys carry no server, so if they live on another JFrog server every type blocks: make that server the default (`jf config use <server-id>`) |
 | Wrong repository URLs                   | Verify `defaultGlobalRepos` keys exist on your Platform; check `verifyRepos` and `~/.jfrog/skills-cache/package-resolution.json`                                                                                                                                                                                                                               |
 | Invalid config ignored                  | Malformed JSON logs a **WARN** in `~/.jfrog/logs/agent-hooks.log` and falls back to the shipped template defaults (`enabled: true`, empty bindings)                                                                                                                                                                                                            |
 | A governed type isn't in the policy     | Admin types come from `defaultGlobalRepos`. Workspace-only types appear only when the overlay key is supported (and verified when `verifyRepos` is on); a failed workspace-only key is dropped                                                                                                                                                                 |
