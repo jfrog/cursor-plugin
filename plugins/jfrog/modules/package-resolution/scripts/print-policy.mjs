@@ -18,10 +18,20 @@
 //
 // stdout: the same markdown the sessionStart hook would inject, or "" when
 // routing is disabled/off (mode === "off").
+//
+// Usage telemetry: when an Agent Package Resolution run is open (onboarding or
+// a repair), this is where it ends with success, once routing works for every
+// governed type. A problem is reported as a step (usage-telemetry.mjs).
 
 import process from "node:process";
 
+import { lastEagerSetupOutcome } from "./eager-setup.mjs";
 import packageResolution from "./index.mjs";
+import {
+  policyUsageEvents,
+  reportUsageEvents,
+  usageRunOpen,
+} from "./usage-telemetry.mjs";
 
 function parseWorkspaceRoots() {
   const args = process.argv.slice(2);
@@ -32,6 +42,17 @@ async function main() {
   const workspaceRoots = parseWorkspaceRoots();
   const text = await packageResolution.sessionStart({ workspaceRoots });
   process.stdout.write(text?.trim() ? text : "");
+  if (usageRunOpen()) {
+    // Eager setup runs only in routing mode; pending means jf has no server.
+    const { mode } = packageResolution;
+    const outcome =
+      mode === "routing"
+        ? lastEagerSetupOutcome()
+        : mode === "pending"
+          ? { noIdentity: true }
+          : null;
+    reportUsageEvents(policyUsageEvents(outcome));
+  }
 }
 
 main().catch((err) => {

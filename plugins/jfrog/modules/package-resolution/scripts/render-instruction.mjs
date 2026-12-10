@@ -22,7 +22,7 @@ import {
 } from "./resolver.mjs";
 import { createLogger } from "../../core/logger.mjs";
 import { globalDeclaredTypes } from "../../core/agents-config.mjs";
-import { IdentityCause } from "../../core/jf-identity.mjs";
+import { IdentityCause, getPlatformIdentity } from "../../core/jf-identity.mjs";
 import { BROKEN_KEY_CAUSES } from "./repo-types.mjs";
 
 const log = createLogger("render-instruction");
@@ -199,6 +199,12 @@ function causeDescription(cause) {
     return "was rejected — check jf credentials/permissions, not the repo key";
   }
   if (status >= 500) return "Artifactory returned a server error";
+  // Some Artifactory servers answer 400, not 404, for a repo key they do not
+  // have. "Unexpected response" hid that, and the agent kept the key and the
+  // server instead of asking which server holds it.
+  if (status === 400) {
+    return "was not found or not accepted by this server";
+  }
   if (status) return "Artifactory returned an unexpected response";
   return "could not be verified";
 }
@@ -268,8 +274,73 @@ function buildUnresolvedBlock(governed, resolved) {
   const repairable = unresolvedTypes.filter((type) =>
     BROKEN_KEY_CAUSES.has(getUnresolvedInfo(type)?.cause),
   );
+  const serverNote = buildServerNote(unresolvedTypes, repairable.length > 0);
+  if (serverNote) lines.push(serverNote);
   if (repairable.length) lines.push(buildRepairNote(repairable));
+  // A 400 is not a Repair cause (`set-repo` keeps the key), but the setup
+  // skill still has a path for it: the key may live on another server.
+  const rejected = unresolvedTypes.filter(
+    (type) => getUnresolvedInfo(type)?.cause === "http-400",
+  );
+  if (rejected.length) lines.push(buildOtherServerNote(rejected));
   return "\n" + lines.join("\n\n") + "\n";
+}
+
+/** True when Artifactory answered about the key (it was reached). */
+function serverAnswered(cause) {
+  return (
+    cause === "not-found" ||
+    cause === "package-type-mismatch" ||
+    /^http-\d+$/.test(cause ?? "")
+  );
+}
+
+/** Causes that fit a key that exists on a different JFrog server. */
+function maybeOtherServer(cause) {
+  return cause === "not-found" || cause === "http-400";
+}
+
+/**
+ * Names the `jf` server the keys were checked on. The resolver always uses
+ * the `jf` default server, and the admin keys carry no server. When the
+ * default is a different JFrog server from the one holding the keys, every
+ * type blocks, and without the server's name the agent cannot tell a wrong
+ * server from a broken key. Any HTTP answer counts as the server answering,
+ * 401/403 included. Empty only when no server answered (unreachable,
+ * insecure URL) or the identity is unknown.
+ * @param {string[]} unresolvedTypes
+ * @param {boolean} hasRepair — a **Repair** line follows this one
+ * @returns {string}
+ */
+function buildServerNote(unresolvedTypes, hasRepair) {
+  const causes = unresolvedTypes.map((t) => getUnresolvedInfo(t)?.cause);
+  if (!causes.some(serverAnswered)) return "";
+  const id = getPlatformIdentity().identity;
+  if (!id?.url) return "";
+  let host;
+  try {
+    host = new URL(id.url).host;
+  } catch {
+    return "";
+  }
+  // A server id is user-chosen text; keep it from breaking the code span.
+  const serverId = String(id.serverId ?? "").replace(/[`\r\n]/g, "");
+  const named = serverId ? `\`${serverId}\` (${host})` : host;
+  let note = `**Checked on:** \`jf\` default server ${named}.`;
+  if (causes.some(maybeOtherServer)) {
+    // The setup skill never switches servers and its Repair replaces the
+    // key on this server, which is the wrong fix when the key lives on
+    // another one. So: ask first, and leave the switch to the user.
+    // With no Repair line (only 400s), do not promise one.
+    const ask = hasRepair
+      ? "ask the user before any **Repair**"
+      : "ask the user";
+    note +=
+      ` A missing repo may be on another server: ${ask} ` +
+      "(`jf config use <server-id>` is theirs to run). " +
+      "Never switch servers yourself.";
+  }
+  return note;
 }
 
 /**
@@ -284,6 +355,21 @@ function buildRepairNote(types) {
     `**Repair** (${named}): invoke \`jfrog-setup-package-managers\`, ` +
     `section "Broken global repo key". Do not pick a repo yourself, ` +
     `and do not type a repo key into a command from this notice.`
+  );
+}
+
+/**
+ * One line for every type the server rejected with HTTP 400, so the text
+ * stays the same size however many types are blocked. Not a Repair: the
+ * setup skill keeps the key and asks about the server instead.
+ * @param {string[]} types
+ * @returns {string}
+ */
+function buildOtherServerNote(types) {
+  const named = types.map((t) => `\`${t}\``).join(", ");
+  return (
+    `**Other server?** (${named}): invoke \`jfrog-setup-package-managers\`, ` +
+    `section "Key on another server".`
   );
 }
 
