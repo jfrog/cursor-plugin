@@ -16,7 +16,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
 import process from "node:process";
-import { Readable } from "node:stream";
+import { Duplex, Readable } from "node:stream";
 
 const unbracket = (host) => host.replace(/^\[|\]$/g, "");
 
@@ -151,6 +151,13 @@ function sendViaProxy(target, proxy, { method, headers = {}, body, signal }) {
         fail(new Error(`proxy answered CONNECT with ${res.statusCode}`));
         return;
       }
+      // A JS stream over the tunnel, not the tunnel itself: Node 22.24 fails
+      // a request with "socket hang up" when its socket already holds unread
+      // bytes, as the tunnel can once the TLS hello is out. A JS stream has
+      // no such check. Its errors are the tunnel's, which reach the request
+      // through TLS, so one torn down early must not throw.
+      const stream = Duplex.from({ readable: socket, writable: socket });
+      stream.on("error", () => {});
       // No servername: Node derives SNI from host and skips it for IPs.
       let req;
       try {
@@ -161,11 +168,12 @@ function sendViaProxy(target, proxy, { method, headers = {}, body, signal }) {
           path: `${target.pathname}${target.search}`,
           // Unlike fetch, nothing here decompresses: ask for the plain body.
           headers: { ...headers, "Accept-Encoding": "identity" },
-          socket,
+          socket: stream,
           agent: false,
           signal,
         });
       } catch (err) {
+        stream.destroy();
         socket.destroy();
         fail(err); // e.g. a header value with CR/LF throws here, not on "error"
         return;

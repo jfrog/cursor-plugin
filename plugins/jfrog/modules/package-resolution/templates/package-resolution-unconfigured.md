@@ -9,7 +9,7 @@ registries until setup completes.
 **Do not run direct package installs for the governed package managers** while routing is not ready — there is no
 Decision-order rewrite path yet. When asked to install or pull governed packages, tell the user routing is blocked
 and complete setup first. Package managers not listed above are out of scope — handle them normally.
-Do not delegate governed installs to `agent -p` or another child while routing is not ready; refuse before launching and tell the user the **JFrog Artifactory Package Resolution policy** blocks delegation until routing is ready. A child prompt cannot replace trusted Package Resolution injection.
+Do not delegate governed installs to `agent -p` or another child while routing is not ready; refuse before launching and tell the user the **JFrog Artifactory Package Resolution policy** blocks delegation until routing is ready. Name the governed install commands the child would run. A child prompt cannot replace trusted Package Resolution injection.
 
 ## Read this first
 

@@ -42,6 +42,11 @@ function refuse(message) {
   return { ok: false, message };
 }
 
+/** A bad argument: not a refusal of the key, so telemetry reports nothing. */
+function invalid(message) {
+  return { ok: false, invalid: true, message };
+}
+
 /** The fields set-repo writes. Compared before and after the network checks. */
 function repoSectionSnap(section) {
   return JSON.stringify({
@@ -54,18 +59,18 @@ function repoSectionSnap(section) {
  * @param {{ type?: string, repoKey?: string }} opts
  * @returns {Promise<
  *   | { ok: true, type: string, repoKey: string, replaced: string | null, changed: boolean }
- *   | { ok: false, message: string }
+ *   | { ok: false, message: string, invalid?: true }
  * >}
  */
 export async function setGlobalRepo({ type, repoKey } = {}) {
   if (!type || !repoKey) {
-    return refuse("set-repo requires --type <packageType> --repo <repoKey>");
+    return invalid("set-repo requires --type <packageType> --repo <repoKey>");
   }
   if (!PACKAGE_TYPES.includes(type)) {
-    return refuse(`unsupported package type: ${type}`);
+    return invalid(`unsupported package type: ${type}`);
   }
   if (!isSafeRepoKey(repoKey)) {
-    return refuse("--repo must be a repository key (letters, digits, . _ -)");
+    return invalid("--repo must be a repository key (letters, digits, . _ -)");
   }
   const flag = await isPackageResolutionEnabled();
   if (flag.mode === "off") {

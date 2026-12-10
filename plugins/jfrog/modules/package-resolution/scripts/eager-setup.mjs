@@ -278,10 +278,35 @@ function spawnWorker(payloadB64, jobCount = 1) {
  * @param {{ workspaceRoots?: string[] }} ctx
  * @returns {Promise<string>}
  */
+/**
+ * What the last orchestrateEagerSetup call found, for print-policy's usage
+ * telemetry: package-manager and type names stay in this process, only the
+ * counts decide the event. null when it did not get that far (or threw).
+ * @type {null | { noIdentity?: true, unresolved: string[], configured: string[],
+ *   pending: string[], failed: string[], conflict: string[] }}
+ */
+let lastOutcome = null;
+
+/** The outcome of this process's last orchestrateEagerSetup call. */
+export function lastEagerSetupOutcome() {
+  return lastOutcome;
+}
+
 export async function orchestrateEagerSetup(ctx = {}) {
+  lastOutcome = null;
   try {
     const identity = getPlatformIdentity().identity;
-    if (!identity) return "";
+    if (!identity) {
+      lastOutcome = {
+        noIdentity: true,
+        unresolved: [],
+        configured: [],
+        pending: [],
+        failed: [],
+        conflict: [],
+      };
+      return "";
+    }
 
     await prepareSessionResolve({ workspaceRoots: ctx.workspaceRoots });
     const governed = governedPackageTypes();
@@ -292,7 +317,17 @@ export async function orchestrateEagerSetup(ctx = {}) {
     }
 
     const jobs = computeEligibleJobs(governed, resolvedByType);
-    if (!jobs.length) return "";
+    const unresolved = governed.filter((type) => !resolvedByType[type]);
+    if (!jobs.length) {
+      lastOutcome = {
+        unresolved,
+        configured: [],
+        pending: [],
+        failed: [],
+        conflict: [],
+      };
+      return "";
+    }
 
     const { cacheTtlDays } = loadAgentsConfig().packageResolution;
     const receipt = await readReceipt();
@@ -430,6 +465,13 @@ export async function orchestrateEagerSetup(ctx = {}) {
       }
     }
 
+    lastOutcome = {
+      unresolved,
+      configured,
+      pending,
+      failed: [...deferred, ...skippedUnsupported, ...skippedUnparsed],
+      conflict: skippedConflict,
+    };
     return statusNote({
       configured,
       pending,

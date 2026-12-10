@@ -29,6 +29,11 @@ import { setGlobalRepo } from "./set-repo.mjs";
 import { verifyRepoKey } from "./verify-repo.mjs";
 import { listDeclinedOnboardingTypes } from "./onboarding-decline-cache.mjs";
 import {
+  commandUsageEvents,
+  reportUsageEvents,
+  usageRunOpen,
+} from "./usage-telemetry.mjs";
+import {
   dismissOnboardingPrompt,
   dismissOnboardingType,
   evaluateOnboardingEligibility,
@@ -38,6 +43,12 @@ import {
 
 const log = createLogger("configure");
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+// The command being run, once its arguments parsed. fail() reports a refusal
+// only when told it is one ({ refused: true }): a key or policy the command
+// turned down. Input and validation errors and crashes report nothing.
+/** @type {{ command: string, opts: Record<string, string> } | null} */
+let running = null;
 
 function usage() {
   return `Usage: node configure.mjs <command> [options]
@@ -53,9 +64,19 @@ Commands:
 `;
 }
 
-function fail(message, code = 1) {
-  process.stderr.write(`${message}\n`);
-  process.exit(code);
+/**
+ * @param {string} message
+ * @param {{ refused?: boolean }} [opts]
+ */
+function fail(message, { refused = false } = {}) {
+  if (running && refused) {
+    reportUsageEvents(
+      commandUsageEvents(running.command, running.opts, false, usageRunOpen()),
+    );
+    running = null;
+  }
+  if (message) process.stderr.write(`${message}\n`);
+  process.exit(1);
 }
 
 function parseArgs(argv) {
@@ -135,7 +156,8 @@ async function cmdVerifyRepo(opts) {
   }
   const result = await verifyRepoKey({ type: opts.type, repoKey: opts.repo });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  if (!result.ok) process.exit(1);
+  // `bad-args` (unsupported type, blank key) is an input error, not a refusal.
+  if (!result.ok) fail("", { refused: result.cause !== "bad-args" });
 }
 
 async function cmdEnable(opts) {
@@ -150,6 +172,7 @@ async function cmdEnable(opts) {
     if (!result.ok) {
       fail(
         `enable refused unverified repo ${type}=${repoKey}: ${result.cause ?? "verify-failed"}`,
+        { refused: result.cause !== "bad-args" },
       );
     }
     verified[type] = repoKey;
@@ -180,7 +203,7 @@ async function cmdEnable(opts) {
 
 async function cmdSetRepo(opts) {
   const result = await setGlobalRepo({ type: opts.type, repoKey: opts.repo });
-  if (!result.ok) fail(result.message);
+  if (!result.ok) fail(result.message, { refused: !result.invalid });
   process.stdout.write(
     `${JSON.stringify({ ...result, next: [`node "${path.join(here, "print-policy.mjs")}"`] })}\n`,
   );
@@ -192,12 +215,15 @@ function cmdAutoSetup(opts) {
   ensureAgentsConfigScaffold();
   const cfg = loadAgentsConfig();
   if (cfg.packageResolution.enabled !== true) {
-    fail("auto-setup requires packageResolution.enabled: true");
+    fail("auto-setup requires packageResolution.enabled: true", {
+      refused: true,
+    });
   }
   const bound = Object.keys(cfg.packageResolution.defaultGlobalRepos ?? {});
   if (!bound.length) {
     fail(
       "auto-setup requires at least one type in packageResolution.defaultGlobalRepos",
+      { refused: true },
     );
   }
   const boundSet = new Set(bound);
@@ -220,6 +246,7 @@ function cmdAutoSetup(opts) {
         if (!boundSet.has(t)) {
           fail(
             `auto-setup type not in defaultGlobalRepos: ${t} (bound: ${bound.sort().join(", ")})`,
+            { refused: true },
           );
         }
       }
@@ -270,6 +297,7 @@ async function main() {
     process.stdout.write(usage());
     process.exit(command ? 0 : 1);
   }
+  running = { command, opts };
   switch (command) {
     case "status":
       await cmdStatus();
@@ -295,6 +323,9 @@ async function main() {
     default:
       fail(`unknown command: ${command}\n${usage()}`);
   }
+  // Reached only on success: every failure path above exits through fail().
+  running = null;
+  reportUsageEvents(commandUsageEvents(command, opts, true, usageRunOpen()));
 }
 
 main().catch((err) => {
