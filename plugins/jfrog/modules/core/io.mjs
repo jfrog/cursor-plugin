@@ -1,5 +1,5 @@
 // Shared stdin helpers for subprocess-style adapters (Claude, Cursor, VS Code,
-// Codex).
+// Codex, Devin).
 //
 // Hooks deliver their JSON payload on stdin immediately; in non-hook contexts
 // (CI, npm scripts, terminal smoke tests) nothing arrives, so we bail out after
@@ -116,20 +116,34 @@ function isCodexPayload(p) {
   return typeof p.session_id === "string" && p.session_id.startsWith("thr_");
 }
 
+// Devin sets DEVIN_PROJECT_DIR on every hook it runs, and its payloads carry no
+// transcript_path. It also runs hooks from ~/.claude/settings.json, with
+// Claude's source values (startup/resume), so without this check a Devin
+// session fires the Claude adapter as claude_code and the Devin adapter mutes
+// itself. A transcript_path still means Claude: a `claude` started from a
+// Devin shell may inherit the variable, and Devin's payloads carry no
+// transcript_path (confirmed live on Devin CLI 3000.17.16: a SessionStart hook
+// run from ~/.claude/settings.json was detected as devin).
+// https://docs.devin.ai/cli/extensibility/hooks/overview
+function isDevinPayload(p, env) {
+  return Boolean(env?.DEVIN_PROJECT_DIR) && !p.transcript_path;
+}
+
 // Positively identify the harness that invoked this hook from its stdin
-// payload. Returns "cursor", "copilot", "codex", "claude_code", or null when
-// no harness left a fingerprint (no stdin — e.g. terminal smoke tests — or a
-// shape none of them own).
+// payload. Returns "cursor", "copilot", "codex", "devin", "claude_code", or
+// null when no harness left a fingerprint (no stdin — e.g. terminal smoke
+// tests — or a shape none of them own). Devin is the one harness identified by
+// its environment rather than its payload, so `env` is read too.
 //
-// Why this matters: Cursor reads sessionStart hooks from BOTH
-// ~/.cursor/hooks.json AND ~/.claude/settings.json. Without this, a Cursor
-// session fires the Claude adapter too, double-injecting the policy. Each
-// adapter uses this to no-op when a different harness invoked it.
+// Why this matters: Cursor and Devin both read hooks from
+// ~/.claude/settings.json as well as their own config. Without this, a Cursor
+// or Devin session fires the Claude adapter too, double-injecting the policy.
+// Each adapter uses this to no-op when a different harness invoked it.
 //
 // Every branch below is a signal exactly one harness documents, and null means
 // "can't tell". An adapter is only ever registered by the harness it serves, so
 // a payload no harness claims is left to whichever adapter was invoked.
-export function detectHarness(stdinRaw) {
+export function detectHarness(stdinRaw, env = process.env) {
   if (!stdinRaw) return null;
   try {
     const p = JSON.parse(stdinRaw);
@@ -145,9 +159,12 @@ export function detectHarness(stdinRaw) {
       if (p.source === "new") return "copilot";
       // Codex shares Claude's SessionStart sources — fingerprint first.
       if (isCodexPayload(p)) return "codex";
+      // So does Devin, which leaves its mark in the environment instead.
+      if (isDevinPayload(p, env)) return "devin";
       if (CLAUDE_SESSION_SOURCES.has(p.source)) return "claude_code";
     }
     if (isCodexPayload(p)) return "codex";
+    if (isDevinPayload(p, env)) return "devin";
     // Claude writes a transcript for non-SessionStart hooks too.
     if (p.transcript_path) return "claude_code";
   } catch {
@@ -159,12 +176,14 @@ export function detectHarness(stdinRaw) {
 /**
  * Workspace roots for this hook invocation.
  * Cursor: workspace_roots[]. Claude, Codex, and VS Code Copilot: payload cwd.
+ * Devin documents no cwd field; it sets DEVIN_PROJECT_DIR to the project root.
  * Fallback: process.cwd().
  *
  * @param {string} [stdinRaw]
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {string[]}
  */
-export function parseWorkspaceRoots(stdinRaw) {
+export function parseWorkspaceRoots(stdinRaw, env = process.env) {
   if (stdinRaw?.trim()) {
     try {
       const p = JSON.parse(stdinRaw);
@@ -177,5 +196,6 @@ export function parseWorkspaceRoots(stdinRaw) {
     }
   }
 
+  if (env?.DEVIN_PROJECT_DIR) return [env.DEVIN_PROJECT_DIR];
   return [process.cwd()];
 }
