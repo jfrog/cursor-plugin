@@ -1,10 +1,10 @@
 # Agent Package Resolution: Admin Guide (Preview)
 
-Route AI-assisted package installs through your JFrog Artifactory repositories when developers use the **JFrog plugin** for Cursor, Claude Code, VS Code, or Codex.
+Route AI-assisted package installs through your JFrog Artifactory repositories when developers use the **JFrog plugin** for Cursor, Claude Code, VS Code, Codex, or Devin.
 
 Agent Package Resolution runs at the start of each agent session. When enabled, it injects routing policy and resolved Artifactory URLs into the session so the agent prefers your repositories over public registries. Durable enforcement still comes from **package manager configuration** (`jf setup`) and **JFrog Curation** on the server.
 
-This guide is for **platform administrators** and **developers** onboarding the JFrog coding-agent plugins. For installing the plugin itself, see the JFrog documentation for your IDE ([Cursor](https://docs.jfrog.com/ai-ml/docs/cursor), [Claude Code](https://docs.jfrog.com/ai-ml/docs/claude-code/), [VS Code](https://docs.jfrog.com/ai-ml/docs/vs-code)) or the [Codex plugin README](https://github.com/jfrog/codex-plugin#installation) for Codex.
+This guide is for **platform administrators** and **developers** onboarding the JFrog coding-agent plugins. For installing the plugin itself, see the JFrog documentation for your IDE ([Cursor](https://docs.jfrog.com/ai-ml/docs/cursor), [Claude Code](https://docs.jfrog.com/ai-ml/docs/claude-code/), [VS Code](https://docs.jfrog.com/ai-ml/docs/vs-code)), the [Codex plugin README](https://github.com/jfrog/codex-plugin#installation) for Codex, or the [Devin plugin README](https://github.com/jfrog/devin-plugin#installation) for Devin.
 
 > **Related:** [Use the MCP Registry with Agent Guard](https://docs.jfrog.com/ai-ml/docs/configure-coding-agents) covers MCP governance. Agent Package Resolution is a separate capability in the same JFrog plugin family and uses the same local configuration file for admin settings.
 
@@ -18,7 +18,8 @@ This guide is for **platform administrators** and **developers** onboarding the 
 | 2    | Install and configure the JFrog CLI (`jf config add`) — required for **routing** mode                                     |
 | 3    | If an administrator pre-deployed `.jfrog/agents-conf.json`, confirm it; otherwise continue—the first session creates it    |
 | 4    | **Codex:** after install, restart, then `/hooks` and trust the SessionStart command (plugin install does not skip this — see the [Codex plugin README](https://github.com/jfrog/codex-plugin#installation)) |
-| 5    | Start a **new agent session** — missing config is created, then policy and URLs are injected once per session               |
+| 5    | **Devin:** install with `devin plugins install jfrog/devin-plugin -y`, then check `/hooks`. A Devin cloud session runs on its own VM, which needs `node`, `jf` and `jf config` |
+| 6    | Start a **new agent session** — missing config is created, then policy and URLs are injected once per session (a Devin cloud session injects them again each time it wakes) |
 
 The shipped template turns Agent Package Resolution **on** (`enabled: true`) with empty `defaultGlobalRepos`. Nothing is routed until Consent Enable or an administrator adds bindings. `JF_AGENT_PACKAGE_RESOLUTION_DISABLE=1` always keeps it off, and so does `enabled: false` — in your own `agents-conf.json` or in the plugin's auto-created default file (one exception for very old default files: see below).
 

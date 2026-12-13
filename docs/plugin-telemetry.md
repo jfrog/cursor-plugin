@@ -1,6 +1,6 @@
 # Plugin telemetry
 
-The **JFrog plugin** reports two kinds of small events in Claude Code, Cursor, VS Code (GitHub Copilot) and Codex: an **install event** at the start of each session, so JFrog can count installs per harness and version, and, for some JFrog skills and other parts of the plugin, **usage events** while they run, so JFrog can see which ones are used. This page describes what is sent and how developers and administrators turn it off.
+The **JFrog plugin** reports two kinds of small events in Claude Code, Cursor, VS Code (GitHub Copilot), Codex and Devin: an **install event** at the start of each session, so JFrog can count installs per harness and version, and, for some JFrog skills and other parts of the plugin, **usage events** while they run, so JFrog can see which ones are used. This page describes what is sent and how developers and administrators turn it off.
 
 Plugin telemetry is separate from JFrog CLI usage reporting: each product has its own switch.
 
