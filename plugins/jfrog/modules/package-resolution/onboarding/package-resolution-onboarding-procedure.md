@@ -6,7 +6,8 @@ wildcard names (`*-virtual`, `*<type>*`). Those responses can be thousands of
 rows and will flood this chat.
 
 This procedure is reached via the soft-bridge Yes/No offer, injected the same
-way on **Cursor**, **Claude Code**, and **VS Code Copilot**.
+way on **Cursor**, **Claude Code**, **VS Code Copilot**, **Codex**, and
+**Devin**.
 
 ## 1. Ask which repository / package types to configure
 
