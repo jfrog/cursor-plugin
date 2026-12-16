@@ -52,13 +52,17 @@ import {
   receiptEntry,
   evaluateSetupNeed,
   applySetupResult,
+  DAEMON_UNAVAILABLE_REASON,
 } from "./eager-setup-receipt.mjs";
 import {
   TYPE_TO_PACKAGE_MANAGERS,
   packageManagersForType,
   packageManagerBinaryOnPath,
 } from "./package-manager-family.mjs";
-import { detectSetupConflict } from "./setup-conflict.mjs";
+import {
+  CONFLICT_STATUS_LABEL,
+  detectSetupConflict,
+} from "./setup-conflict.mjs";
 import { isMainEntry } from "../../core/entry.mjs";
 import { spawnJfSync } from "../../core/jf-process.mjs";
 import { envWithHookUserAgent } from "../../core/jf-user-agent.mjs";
@@ -166,7 +170,7 @@ export function computeEligibleJobs(governed, resolvedByType) {
  * }} parts
  * @returns {string} markdown note or ""
  */
-function statusNote({
+export function statusNote({
   configured,
   pending,
   deferred,
@@ -199,7 +203,7 @@ function statusNote({
   }
   if (skippedConflict?.length) {
     parts.push(
-      `left unchanged (already using another JFrog / registry): ` +
+      `${CONFLICT_STATUS_LABEL} (already using another JFrog / registry): ` +
         `${skippedConflict.join(", ")}. Ask the user: "Switch to this JFrog ` +
         `instance?" If they say yes, run \`jf setup <package-manager>\` ` +
         `(with \`--server-id\` / \`--repo\` as needed) only for each approved ` +
@@ -731,6 +735,35 @@ function extractJfError(stdout, stderr) {
   return detail.slice(0, 300);
 }
 
+/** Container CLIs whose `jf setup` runs `<cli> login` and so needs a daemon. */
+const CONTAINER_CLIS = new Set(["docker", "podman"]);
+/** Timeout (ms) for the cheap `<cli> info` daemon probe. */
+const DAEMON_CHECK_TIMEOUT_MS = 5_000;
+
+/**
+ * `docker info` / `podman info` with a short timeout. `jf setup docker|podman`
+ * only runs `<cli> login`, which needs a running daemon (podman on macOS needs
+ * `podman machine`). Non-container managers always report up.
+ * @param {string} packageManager
+ * @returns {boolean}
+ */
+function containerDaemonUp(packageManager) {
+  if (!CONTAINER_CLIS.has(packageManager)) return true;
+  const res = spawnSync(packageManager, ["info"], {
+    stdio: "ignore",
+    timeout:
+      Number(process.env.JFROG_TEST_DAEMON_CHECK_TIMEOUT_MS) ||
+      DAEMON_CHECK_TIMEOUT_MS,
+  });
+  // Test hook: a binary that is only *assumed* present has no daemon to ask.
+  if (
+    res.error?.code === "ENOENT" &&
+    process.env.JFROG_TEST_ASSUME_PACKAGE_MANAGERS_PRESENT
+  )
+    return true;
+  return !res.error && res.status === 0;
+}
+
 /**
  * Run `jf setup <packageManager> --server-id --repo` with a per-PM timeout.
  * @param {string} packageManager
@@ -838,7 +871,14 @@ export async function runWorker(payload) {
         continue;
       }
 
-      const result = runJfSetup(job.packageManager, serverId, job.repoKey);
+      // Daemon down is not a bad repo key: record a transient cause so the
+      // next session retries instead of waiting out the failure TTL.
+      const result = containerDaemonUp(job.packageManager)
+        ? runJfSetup(job.packageManager, serverId, job.repoKey)
+        : {
+            ok: false,
+            reason: `${DAEMON_UNAVAILABLE_REASON}: \`${job.packageManager} info\` failed; start ${job.packageManager} and open a new session`,
+          };
       if (result.ok) {
         applySetupResult(root, {
           serverId,

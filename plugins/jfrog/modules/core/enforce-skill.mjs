@@ -37,10 +37,8 @@ import process from "node:process";
 import { isMainEntry } from "./entry.mjs";
 import { resolveAiGovernanceConfig } from "./jfrog-ai-governance-config.mjs";
 import { createLogger } from "./logger.mjs";
-import {
-  GOVERNANCE_AGENT_GUARD_SPEC,
-  resolveAgentGuardNpmRegistry,
-} from "./rewrite-mcp-json.mjs";
+import { GOVERNANCE_AGENT_GUARD_SPEC } from "./agent-guard-version.mjs";
+import { resolveAgentGuardNpmRegistry } from "./rewrite-mcp-json.mjs";
 
 const log = createLogger("enforce-skill");
 
