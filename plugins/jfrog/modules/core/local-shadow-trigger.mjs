@@ -46,8 +46,8 @@ import { axesFromAdapterIde, envWithHookUserAgent } from "./jf-user-agent.mjs";
 import { resolveAiGovernanceConfig } from "./jfrog-ai-governance-config.mjs";
 import { jpdGet } from "./jpd-get.mjs";
 import { writeJsonAtomic } from "./json-file.mjs";
+import { GOVERNANCE_AGENT_GUARD_SPEC } from "./agent-guard-version.mjs";
 import {
-  GOVERNANCE_AGENT_GUARD_SPEC,
   buildNpxSpawnOptions,
   isSafeRewriteIdentifier,
   quoteSpawnArgs,

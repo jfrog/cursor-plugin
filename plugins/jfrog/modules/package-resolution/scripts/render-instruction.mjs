@@ -13,6 +13,8 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { GOVERNANCE_AGENT_GUARD_SPEC } from "../../core/agent-guard-version.mjs";
+
 import {
   resolve as resolveRepo,
   getResolveSessionMeta,
@@ -24,6 +26,7 @@ import { createLogger } from "../../core/logger.mjs";
 import { globalDeclaredTypes } from "../../core/agents-config.mjs";
 import { IdentityCause, getPlatformIdentity } from "../../core/jf-identity.mjs";
 import { BROKEN_KEY_CAUSES } from "./repo-types.mjs";
+import { CONFLICT_STATUS_LABEL } from "./setup-conflict.mjs";
 
 const log = createLogger("render-instruction");
 
@@ -225,27 +228,68 @@ function causeDescription(cause) {
  */
 const NO_REPO = (type) => {
   const info = getUnresolvedInfo(type);
-  if (info?.cause) {
-    return `NOT ROUTED (${info.cause}) — see BLOCKED above`;
-  }
+  if (info?.cause) return `NOT ROUTED (${info.cause})`;
   return `<no ${type} repo resolved>`;
 };
 
 /**
- * Builds the "Resolved URLs" markdown table, one row per governed type.
- * Ungoverned types are omitted entirely; governed-but-unresolved types keep
- * a placeholder row so hard-rule #5 can steer the agent to setup.
- * @param {string[]} governed
- * @param {Record<string, { baseUrl: string }>} resolved
+ * How-to-route cell for a resolved type. The URL itself lives once in the
+ * row's URL cell; flag hints say `<URL>` instead of repeating it (a long
+ * Artifactory host used to appear ~19 times and pushed the policy toward the
+ * 10,000-char hook cap).
+ * @param {string} type
+ * @param {{ baseUrl: string, repoKey: string }} r
  * @returns {string}
  */
-function buildResolvedTable(governed, resolved) {
+function routeHint(type, r) {
+  const setup = "config-driven (Decision step 5)";
+  switch (type) {
+    case "npm":
+      return "`npm install <pkg> --registry <URL>`, `pnpm add <pkg> --registry <URL>`";
+    case "pypi":
+      return (
+        "`pip install <pkg> --index-url <URL>`, `uv pip install <pkg> --index-url <URL>`, " +
+        "`pipenv install <pkg> --pypi-mirror <URL>`, `uv add --default-index <URL> <pkg>`"
+      );
+    case "go":
+      return "`GOPROXY=<URL>,direct go get <mod>`";
+    case "docker":
+      return "`docker pull`, `podman pull`, `FROM`: prefix image refs (see Docker)";
+    case "helm":
+      // `jf setup helm` only runs `helm registry login`; routing is by path:
+      // OCI refs are `<host>/<repoKey>/…` (no /artifactory context).
+      return (
+        `\`helm\`: login-only setup; \`oci://<public-host>/…\` → ` +
+        `\`oci://${new URL(r.baseUrl).host}/${r.repoKey}/…\`. ` +
+        "same for `Chart.yaml` `dependencies[].repository`. No `helm repo add` of a public URL. " +
+        "Unbound → setup skill"
+      );
+    case "maven":
+      return `\`mvn\`: ${setup}`;
+    case "nuget":
+      return `\`nuget\`, \`dotnet\`: ${setup}`;
+    default:
+      return `\`${type}\`: ${setup}`;
+  }
+}
+
+/**
+ * Builds the "Routes" markdown table, one row per governed type: its URL
+ * (once) and how to route. Ungoverned types are omitted entirely;
+ * governed-but-unresolved types keep a NOT ROUTED row so Decision step 1
+ * steers the agent to setup.
+ * @param {string[]} governed
+ * @param {Record<string, { baseUrl: string, repoKey: string }>} resolved
+ * @returns {string}
+ */
+export function buildResolvedTable(governed, resolved) {
   const rows = governed.map((type) => {
     const r = resolved[type];
-    const cell = r ? `\`${r.baseUrl}\`` : NO_REPO(type);
-    return `| ${type} | ${cell} |`;
+    return r
+      ? `| ${type} | \`${r.baseUrl}\` | ${routeHint(type, r)} |`
+      : `| ${type} | ${NO_REPO(type)} | Decision step 1 |`;
   });
-  return ["| Type | Use this URL |", "|---|---|", ...rows].join("\n");
+  return ["| Type | URL | How to route |", "|---|---|---|", ...rows].join("\n");
 }
 
 /**
@@ -373,59 +417,6 @@ function buildOtherServerNote(types) {
   );
 }
 
-// Per-type "## Rewrite templates" bullet(s) for a resolved type.
-function rewriteBulletFor(type, resolved) {
-  const url = resolved[type].baseUrl;
-  switch (type) {
-    case "npm":
-      return (
-        `- \`npm install <pkg>\` → \`npm install <pkg> --registry ${url}\`\n` +
-        `- \`pnpm add <pkg>\` / \`pnpm install\` → \`pnpm add <pkg> --registry ${url}\``
-      );
-    case "pypi":
-      return (
-        `- \`pip install <pkg>\` → \`pip install <pkg> --index-url ${url}\`\n` +
-        `- \`pipenv install <pkg>\` → \`pipenv install <pkg> --pypi-mirror ${url}\`\n` +
-        `- \`uv add <pkg>\` → \`UV_DEFAULT_INDEX=${url} uv add <pkg>\` (or \`uv add --default-index ${url} <pkg>\`)\n` +
-        `- \`uv pip install <pkg>\` → \`uv pip install <pkg> --index-url ${url}\``
-      );
-    case "go":
-      return `- \`go get <mod>\` → \`GOPROXY=${url},direct go get <mod>\``;
-    case "docker":
-      return (
-        `- \`docker pull [<public-host>/]acme/app:1.2\` → \`docker pull ${url}/acme/app:1.2\` ` +
-        `(drop leading PUBLIC hosts: \`docker.io\`, \`ghcr.io\`, \`quay.io\`, \`gcr.io\`, …. ` +
-        `Leave \`localhost\`/\`127.0.0.1\`, private/internal registries, and the JFrog host as-is; ` +
-        `if unsure, resolve the host — a private/loopback IP means internal, leave it)\n` +
-        `- \`podman pull …\` → same prefix rules against \`${url}\``
-      );
-    case "maven":
-      return `- \`mvn ...\` → config-driven; run \`jfrog-setup-package-managers\` if not yet bound.`;
-    case "gradle":
-      return `- \`gradle ...\` → config-driven; run \`jfrog-setup-package-managers\` if not yet bound.`;
-    case "helm":
-      return `- \`helm ...\` → config-driven; run \`jfrog-setup-package-managers\` if not yet bound.`;
-    case "nuget":
-      return `- \`nuget\` / \`dotnet ...\` → config-driven; run \`jfrog-setup-package-managers\` if not yet bound.`;
-    default:
-      return `- \`${type} ...\` → config-driven; run \`jfrog-setup-package-managers\` if not yet bound.`;
-  }
-}
-
-// Unresolved governed types share one "do not invent a URL" bullet, so the
-// agent never sees a wrong example and the text does not grow per type.
-function buildRewriteBullets(governed, resolved) {
-  const bullets = governed
-    .filter((type) => resolved[type])
-    .map((type) => rewriteBulletFor(type, resolved));
-  const unresolved = governed.filter((type) => !resolved[type]);
-  if (unresolved.length) {
-    const named = unresolved.map((t) => `\`${t}\``).join(", ");
-    bullets.push(`- ${named} — unresolved, see BLOCKED above.`);
-  }
-  return bullets.join("\n");
-}
-
 // The "## Docker" section, rendered ONLY when docker is governed. Empty string
 // otherwise so ungoverned docker never appears in the policy.
 function buildDockerSection(governed, resolved) {
@@ -433,62 +424,73 @@ function buildDockerSection(governed, resolved) {
   const resolvedDocker = resolved.docker;
   const body = resolvedDocker
     ? [
-        "- **Bare refs go to Docker Hub.** `docker pull alpine:latest` (no host) uses",
-        "  `docker.io` — `jf setup docker` does **not** change that. Prefix with the docker",
-        "  row above: `docker pull <host>/<repoKey>/<img>` (`host/repoKey`, not `https://…`).",
-        "- **Explicit hosts too.** `docker pull ghcr.io/foo/bar` (or any registry host) — also",
-        "  route through JFrog via the docker row; do not pull the upstream host directly.",
+        "- **Setup is login-only** (`jf setup docker|podman` only runs `docker login`): a bare `alpine` still",
+        "  pulls from Docker Hub. Path method only: `<URL>/<img>` with the docker row's URL (not `https://…`),",
+        "  also for explicit public hosts: drop leading PUBLIC hosts (`docker.io`, `ghcr.io`, `quay.io`, …).",
+        "- **Prefix every image ref** in `pull`, `run`, `create`, `FROM` (`docker build`, `buildx`, `podman build`),",
+        "  compose `image:`, `.devcontainer/devcontainer.json`; Containerfile `FROM` → same prefix rules.",
+        "  Leave `localhost`, `scratch`, stage names and the JFrog host; private/internal hosts stay as-is",
+        "  (if unsure, resolve the host — a private/loopback IP means internal, leave it).",
+        "  `docker build` is not an indirect install that trusts PM config.",
+        "- **Existing files:** rewrite commands you run and lines you write. Do not",
+        "  edit a user's existing Dockerfile, compose or devcontainer file silently; say what you changed.",
       ].join("\n")
     : [
         "- **Unresolved docker ⇒ no docker commands.** Do not run `docker pull/run/create`",
         "  until setup completes and you have a prefixed ref. Do not try first, fix later.",
       ].join("\n");
-  return "\n## Docker (before any `docker pull`)\n\n" + body + "\n";
+  return "\n## Docker (before any image reference)\n\n" + body + "\n";
 }
 
 // Agent Guard carve-out only when npm is governed (the exception is npm-scoped).
 function buildAgentGuardSection(governed) {
   if (!governed.includes("npm")) return "";
   return [
-    "**Agent Guard bootstrap — exception to Decision step 4 and hard rule #7.** A command that installs",
+    "6. **Agent Guard bootstrap — exception to Decision steps 4 and 7.** A command that installs",
     "`@jfrog/agent-guard` and no other package may keep the registry its Agent Guard policy specifies",
-    "(e.g. `npx --yes --registry <url> @jfrog/agent-guard`). Nothing else is covered. This exception",
+    `(e.g. \`npx --yes --registry <url> ${GOVERNANCE_AGENT_GUARD_SPEC}\`). Nothing else is covered. This exception`,
     "never authorizes a public registry, and it never widens to another package.",
     "",
   ].join("\n");
 }
 
+// Decision steps 2–3 apply only when the zero-touch status line is present
+// (step 3 only when it reports a foreign-host conflict). Without the line they
+// were dead text, so they are rendered on demand. Step numbers stay fixed
+// because the hard rules and the route table refer to steps 2, 5 and 7. The
+// status line itself carries the full "Switch to this JFrog instance?" ask.
+function buildDecisionSetupSteps(autoSetupStatus) {
+  if (!autoSetupStatus) return "";
+  const steps = [
+    "2. **Zero-touch handled** — per the status line: `already set up` → normal command (trust PM config). " +
+      "**No** `--registry`, `--index-url`, `GOPROXY=…`. `setting up in the background` → " +
+      "**direct rewrite only** (no `npx`/`-r`/postinstall until `already set up`).",
+  ];
+  if (autoSetupStatus.includes(CONFLICT_STATUS_LABEL)) {
+    steps.push(
+      "3. **Foreign-host conflict** — `left unchanged` → follow the status line: ask first, then " +
+        "`jf setup` only the approved package managers.",
+    );
+  }
+  return steps.join("\n") + "\n";
+}
+
 // Pending-mode scope line — the governed package managers are known from config
-// alone (no network / no resolution needed). Notes that matching package
-// managers will be
-// auto-configured once routing is ready. Does NOT claim any type is routed yet.
+// alone (no network / no resolution needed). Does NOT claim any type is routed.
 function buildPendingGovernedScope() {
   const governed = globalDeclaredTypes();
   if (!governed.length) {
-    return (
-      "No package managers are declared for routing yet (`defaultGlobalRepos` is empty). " +
-      "Ask an admin which package managers to govern."
-    );
+    return "No package managers are declared for routing yet; ask an admin which to govern.";
   }
-  return (
-    `**Governed package managers (once ready):** ${governed.join(", ")}. ` +
-    "Package managers not listed are out of scope. Matching package managers may be auto-configured " +
-    "via `jf setup` once a JFrog server is configured; nothing is routed until then."
-  );
+  return `**Governed once ready:** ${governed.join(", ")}. Anything else is out of scope.`;
 }
 
-// "This policy governs only: …" scope line so the agent knows which package managers are in
-// scope and treats everything else as hands-off.
+// Scope line so the agent knows which package managers are in scope and
+// treats everything else as hands-off.
 function buildGovernedScope(governed) {
-  if (!governed.length) {
-    return (
-      "**This policy governs no package managers** (none declared in " +
-      "`defaultGlobalRepos`). Install packages normally; no JFrog routing required."
-    );
-  }
   return (
     `**This policy governs only:** ${governed.join(", ")}. ` +
-    "Package managers not listed are out of scope — install them normally; no JFrog routing required."
+    "Anything else is out of scope: install normally, no setup skill."
   );
 }
 
@@ -500,8 +502,11 @@ function buildGovernedScope(governed) {
  * into its single "sessionStart injected" EVENT line so the default-level log
  * stays one line but still carries the detail the POC printed.
  *
+ * Routing with no governed type renders "" — every rule is scoped to governed
+ * types, so the policy would instruct nothing.
+ *
  * @param {{ mode: "off"|"pending"|"routing", cause?: string }} flag
- * @param {{ workspaceRoots?: string[] }} [ctx]
+ * @param {{ workspaceRoots?: string[], autoSetupStatus?: string }} [ctx]
  * @returns {Promise<{ text: string, meta: object }>} text is "" when there is
  *   nothing to inject.
  */
@@ -545,8 +550,8 @@ export async function renderInstruction(flag, ctx = {}) {
   }
 
   // routing: resolve governed types (admin ∪ applied workspace overlay)
-  // and build the table / bullets / docker section
-  // dynamically so ungoverned types disappear entirely (not blocked).
+  // and build the table / docker section dynamically so ungoverned types
+  // disappear entirely (not blocked).
   await prepareSessionResolve({ workspaceRoots: ctx.workspaceRoots });
   const governed = governedPackageTypes();
   const resolved = {};
@@ -557,28 +562,18 @@ export async function renderInstruction(flag, ctx = {}) {
     else unresolved.push(t);
   }
 
-  let template = await readFile(
-    path.join(TEMPLATES_DIR, ROUTING_TEMPLATE),
-    "utf8",
-  );
-  template = template
-    .replace(
-      /\{\{UNRESOLVED_BLOCK\}\}/g,
-      // Function form: a `$` in the note must not be expanded as a replacement.
-      () => buildUnresolvedBlock(governed, resolved),
-    )
-    .replace(/\{\{GOVERNED_SCOPE\}\}/g, buildGovernedScope(governed))
-    .replace(/\{\{RESOLVED_TABLE\}\}/g, buildResolvedTable(governed, resolved))
-    .replace(
-      /\{\{REWRITE_BULLETS\}\}/g,
-      buildRewriteBullets(governed, resolved),
-    )
-    .replace(/\{\{DOCKER_SECTION\}\}/g, buildDockerSection(governed, resolved))
-    .replace(/\{\{AGENT_GUARD_SECTION\}\}/g, buildAgentGuardSection(governed))
-    .replace(
-      /\{\{AUTO_SETUP_STATUS\}\}/g,
-      ctx.autoSetupStatus ? `\n${ctx.autoSetupStatus}\n` : "",
+  let template = "";
+  if (governed.length) {
+    template = await readFile(
+      path.join(TEMPLATES_DIR, ROUTING_TEMPLATE),
+      "utf8",
     );
+    template = fillRoutingTemplate(template, {
+      governed,
+      resolved,
+      autoSetupStatus: ctx.autoSetupStatus,
+    });
+  }
 
   const resolvedCompact =
     Object.entries(resolved)
@@ -617,4 +612,38 @@ export async function renderInstruction(flag, ctx = {}) {
   }
 
   return { text: template, meta };
+}
+
+/**
+ * Fills the routing template's placeholders. Exported so tests can feed it a
+ * CRLF copy of the template (Windows checkouts): the `{{DECISION_SETUP_STEPS}}`
+ * line must disappear whole whatever the line ending.
+ * @param {string} template
+ * @param {{ governed: string[], resolved: object, autoSetupStatus?: string }} parts
+ * @returns {string}
+ */
+export function fillRoutingTemplate(
+  template,
+  { governed, resolved, autoSetupStatus },
+) {
+  return template
+    .replace(
+      /\{\{UNRESOLVED_BLOCK\}\}/g,
+      // Function form: a `$` in the note must not be expanded as a replacement.
+      () => buildUnresolvedBlock(governed, resolved),
+    )
+    .replace(/\{\{GOVERNED_SCOPE\}\}/g, buildGovernedScope(governed))
+    .replace(/\{\{DECISION_SETUP_STEPS\}\}\r?\n/g, () =>
+      buildDecisionSetupSteps(autoSetupStatus),
+    )
+    .replace(/\{\{RESOLVED_TABLE\}\}/g, () =>
+      buildResolvedTable(governed, resolved),
+    )
+    .replace(/\{\{DOCKER_SECTION\}\}/g, () =>
+      buildDockerSection(governed, resolved),
+    )
+    .replace(/\{\{AGENT_GUARD_SECTION\}\}/g, buildAgentGuardSection(governed))
+    .replace(/\{\{AUTO_SETUP_STATUS\}\}/g, () =>
+      autoSetupStatus ? `\n${autoSetupStatus}\n` : "",
+    );
 }

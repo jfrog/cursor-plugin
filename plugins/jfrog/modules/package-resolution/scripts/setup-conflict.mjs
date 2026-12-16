@@ -15,6 +15,14 @@ import path from "node:path";
 
 import { createLogger } from "../../core/logger.mjs";
 
+/**
+ * Status-line label for a package manager eager setup left alone because it
+ * already points elsewhere. `eager-setup.mjs` writes it and
+ * `render-instruction.mjs` matches it to render Decision step 3, so both
+ * must use this constant.
+ */
+export const CONFLICT_STATUS_LABEL = "left unchanged";
+
 const log = createLogger("setup-conflict");
 
 /**
