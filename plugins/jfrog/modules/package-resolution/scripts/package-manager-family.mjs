@@ -7,8 +7,9 @@
 // ceiling, not a hardcode of CLI support.
 //
 // `twine` is intentionally excluded from the pypi family (publish-only; not
-// part of zero-touch install routing). `yarn` and `poetry` are omitted (not
-// first-class in Fly Desktop / product support). Gradle is its own Artifactory
+// part of zero-touch install routing). `poetry` is omitted (not
+// first-class in Fly Desktop / product support). `yarn` is listed but the
+// worker runs `jf setup yarn` for Yarn Classic only (see yarn-flavor.mjs). Gradle is its own Artifactory
 // package type — not folded under maven.
 
 import { accessSync, constants, statSync } from "node:fs";
@@ -20,7 +21,7 @@ import path from "node:path";
  * @type {Readonly<Record<string, readonly string[]>>}
  */
 export const TYPE_TO_PACKAGE_MANAGERS = Object.freeze({
-  npm: Object.freeze(["npm", "pnpm"]),
+  npm: Object.freeze(["npm", "pnpm", "yarn"]),
   pypi: Object.freeze(["pip", "pipenv", "uv"]),
   maven: Object.freeze(["maven"]),
   gradle: Object.freeze(["gradle"]),
@@ -39,6 +40,7 @@ export const TYPE_TO_PACKAGE_MANAGERS = Object.freeze({
 const PACKAGE_MANAGER_BINARIES = Object.freeze({
   npm: ["npm"],
   pnpm: ["pnpm"],
+  yarn: ["yarn"],
   pip: ["pip3", "pip"],
   pipenv: ["pipenv"],
   uv: ["uv"],
