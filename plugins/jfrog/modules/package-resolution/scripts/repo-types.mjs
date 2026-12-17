@@ -34,12 +34,28 @@ const TYPE_PACKAGE_TYPE = {
   gradle: "gradle",
   go: "go",
   docker: "docker",
-  helm: "helm",
+  // Artifactory reports classic Helm repos as `helm` and OCI ones as `helmoci`.
+  helm: ["helm", "helmoci"],
   nuget: "nuget",
 };
 
 export function repoMatchesPackageType(config, type) {
   const expected = TYPE_PACKAGE_TYPE[type];
   if (!expected || !config?.packageType) return true;
-  return String(config.packageType).toLowerCase() === expected;
+  const actual = String(config.packageType).toLowerCase();
+  return Array.isArray(expected)
+    ? expected.includes(actual)
+    : actual === expected;
+}
+
+/**
+ * Helm repo layout from the verified repo config. OCI is the default: only a
+ * repo Artifactory reports as `helm` (index.yaml, `helm repo add`) is classic.
+ * @param {{ packageType?: string } | null | undefined} config
+ * @returns {"oci" | "classic"}
+ */
+export function helmLayoutOf(config) {
+  return String(config?.packageType ?? "").toLowerCase() === "helm"
+    ? "classic"
+    : "oci";
 }

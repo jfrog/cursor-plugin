@@ -13,7 +13,8 @@
 //   5. start `agent-guard --local-shadow-scan --server <id> [--session-id <id>] [--workspace <dir>]
 //      --plugin-version <v> --harness <h> [--launch-json -]` in the background, with the
 //      launch JSON on its stdin. The launch can hold secrets, so it never goes in argv
-//      and only its key names are logged.
+//      and only its key names are logged. It runs the pinned
+//      GOVERNANCE_AGENT_GUARD_SPEC through npx.
 // The first step that fails ends the run. The hook doesn't decide when a session
 // scans: agent-guard scans a session at most once an hour (a run that died is
 // retried after about 6 minutes) and skips a session that is already being scanned.
@@ -34,6 +35,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { buildLaunch } from "./claude-launch.mjs";
+import { bundledNpxCli } from "./enforce-skill.mjs";
 import { isMainEntry } from "./entry.mjs";
 import { detectHarness, readStdin } from "./io.mjs";
 import {
@@ -46,12 +48,11 @@ import { axesFromAdapterIde, envWithHookUserAgent } from "./jf-user-agent.mjs";
 import { resolveAiGovernanceConfig } from "./jfrog-ai-governance-config.mjs";
 import { jpdGet } from "./jpd-get.mjs";
 import { writeJsonAtomic } from "./json-file.mjs";
+import { GOVERNANCE_AGENT_GUARD_SPEC } from "./agent-guard-version.mjs";
 import {
-  GOVERNANCE_AGENT_GUARD_SPEC,
   buildNpxSpawnOptions,
   isSafeRewriteIdentifier,
   quoteSpawnArgs,
-  resolveAgentGuardBin,
   resolveAgentGuardNpmRegistry,
   resolveNpxCommand,
 } from "./rewrite-mcp-json.mjs";
@@ -258,28 +259,33 @@ async function startScanner(
   env,
   platform,
   spawnFn,
+  npxCliFn,
   serverId,
   session,
   pluginVersion,
   launch,
 ) {
-  const scanArgs = buildScanArgs(serverId, session, pluginVersion, launch);
-  const bin = resolveAgentGuardBin(env);
-  const command = bin ?? resolveNpxCommand(platform);
-  const args = bin
-    ? scanArgs
-    : quoteSpawnArgs(
-        [
-          "--yes",
-          "--registry",
-          resolveAgentGuardNpmRegistry(env),
-          GOVERNANCE_AGENT_GUARD_SPEC,
-          ...scanArgs,
-        ],
-        platform,
-      );
+  // On Windows, no shell, so `%` in an argument stays as is.
+  const npxCli = platform === "win32" ? npxCliFn() : undefined;
+  // cmd.exe can't carry `%` intact, so the npx.cmd fallback leaves such a
+  // workspace out rather than send it changed.
+  const viaCmd = platform === "win32" && !npxCli;
+  const scanSession =
+    viaCmd && session.workspace?.includes("%")
+      ? { ...session, workspace: undefined }
+      : session;
+  const npxArgs = [
+    "--yes",
+    "--registry",
+    resolveAgentGuardNpmRegistry(env),
+    GOVERNANCE_AGENT_GUARD_SPEC,
+    ...buildScanArgs(serverId, scanSession, pluginVersion, launch),
+  ];
+  const [command, args] = npxCli
+    ? [process.execPath, [npxCli, ...npxArgs]]
+    : [resolveNpxCommand(platform), quoteSpawnArgs(npxArgs, platform)];
   const child = spawnFn(command, args, {
-    ...buildNpxSpawnOptions(env, platform, { local: Boolean(bin) }),
+    ...buildNpxSpawnOptions(env, platform, { local: Boolean(npxCli) }),
     stdio: launch ? ["pipe", "ignore", "ignore"] : "ignore",
     windowsHide: true,
   });
@@ -332,6 +338,7 @@ async function runChecksAndStartScanner({
   getFn,
   timeoutMs,
   spawnFn,
+  npxCliFn,
   platform,
   pluginDir,
   buildLaunchFn,
@@ -403,6 +410,7 @@ async function runChecksAndStartScanner({
       env,
       platform,
       spawnFn,
+      npxCliFn,
       serverId,
       session,
       pluginVersion,
@@ -457,6 +465,7 @@ export async function runLocalShadowTrigger(trigger, overrides = {}) {
     getFn: jpdGet,
     timeoutMs: REQUEST_TIMEOUT_MS,
     spawnFn: spawn,
+    npxCliFn: () => bundledNpxCli(process.execPath),
     platform: process.platform,
     pluginDir: PLUGIN_DIR,
     now: Date.now,

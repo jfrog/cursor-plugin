@@ -16,8 +16,8 @@
 // Kill switch: JF_AGENT_REWRITE_MCP_JSON_DISABLE=1 → soft no-op (exit 0).
 // Force refresh: JF_AGENT_REWRITE_MCP_JSON_FORCE=1 → ignore skip marker.
 // Strict: JF_AGENT_REWRITE_MCP_JSON_STRICT=1 → failed_* outcomes exit 1.
-// Local binary: JFROG_AGENT_GUARD_BIN=/path/to/agent-guard (skips npx).
-// Version pin: JFROG_AGENT_GUARD_VERSION (default DEFAULT_AGENT_GUARD_VERSION).
+// Local binary, for the MCP rewrite only: JFROG_AGENT_GUARD_BIN=/path/to/agent-guard.
+// Version: MCP_AGENT_GUARD_VERSION (agent-guard-version.mjs).
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -28,41 +28,36 @@ import process from "node:process";
 
 import { EXIT_ENABLED, runAgentGuardCheck } from "./agent-guard-check.mjs";
 import { resolveAiGovernanceConfig } from "./jfrog-ai-governance-config.mjs";
+import { resolveAgentGuardSpec } from "./agent-guard-version.mjs";
 import { createLogger } from "./logger.mjs";
+
+// Kept so existing importers of this module still find them.
+export {
+  AGENT_GUARD_PACKAGE,
+  GOVERNANCE_AGENT_GUARD_SPEC,
+  GOVERNANCE_AGENT_GUARD_VERSION,
+  MCP_AGENT_GUARD_VERSION,
+  resolveAgentGuardSpec,
+} from "./agent-guard-version.mjs";
 
 const log = createLogger("rewrite-mcp-json");
 
-export const AGENT_GUARD_PACKAGE = "@jfrog/agent-guard";
 export const DISABLE_ENV = "JF_AGENT_REWRITE_MCP_JSON_DISABLE";
 export const FORCE_ENV = "JF_AGENT_REWRITE_MCP_JSON_FORCE";
 export const STRICT_ENV = "JF_AGENT_REWRITE_MCP_JSON_STRICT";
 export const AGENT_GUARD_BIN_ENV = "JFROG_AGENT_GUARD_BIN";
 /**
- * Default npm registry for `npx @jfrog/agent-guard` during mcp.json rewrite.
+ * Default npm registry for `npx @jfrog/agent-guard@<MCP_AGENT_GUARD_VERSION>` during mcp.json rewrite.
  *
  * Exception to the usual "no runtime hard-dep on releases.jfrog.io" bundling
  * rule: package-resolution hooks are fully vendored, but Agent Guard's MCP
- * rewrite intentionally fetches `@jfrog/agent-guard` at session start via
- * npx from the public `coding-agents-npm` channel (override with
- * JFROG_AGENT_GUARD_REPO / JFROG_AGENT_GUARD_BIN). See .cursor/rules/bundling.mdc.
+ * rewrite intentionally fetches `@jfrog/agent-guard@<MCP_AGENT_GUARD_VERSION>`
+ * at session start via npx from the public `coding-agents-npm` channel
+ * (override the registry with JFROG_AGENT_GUARD_REPO). See
+ * .cursor/rules/bundling.mdc.
  */
 export const DEFAULT_AGENT_GUARD_NPM_REGISTRY =
   "https://releases.jfrog.io/artifactory/api/npm/coding-agents-npm/";
-/**
- * Pinned so a session start cannot execute whatever the registry currently
- * tags as latest. Bump deliberately; JFROG_AGENT_GUARD_VERSION overrides
- * (including "latest"). A bump must pass
- * test/integration/agent-guard-rewrite-contract.test.mjs, which runs this version.
- */
-export const DEFAULT_AGENT_GUARD_VERSION = "1.23.0";
-/**
- * The exact Agent Guard the skill-governance, Local Shadow and pre-warm hooks
- * run. The Claude plugin directory blocks a package launcher without an exact
- * version. Not overridable from the environment: the governed machine must not
- * pick which build governs it. Bump deliberately, like the rewrite pin above.
- */
-export const GOVERNANCE_AGENT_GUARD_VERSION = "1.32.0";
-export const GOVERNANCE_AGENT_GUARD_SPEC = `${AGENT_GUARD_PACKAGE}@${GOVERNANCE_AGENT_GUARD_VERSION}`;
 /**
  * Shared budget for rewriting all discovered files in one hook invocation.
  * Kept under the harness hook timeout (Cursor sessionStart is 60s); do not
@@ -391,15 +386,6 @@ export function resolveAgentGuardNpmRegistry(env = process.env) {
 
 /**
  * @param {NodeJS.ProcessEnv} [env]
- */
-export function resolveAgentGuardSpec(env = process.env) {
-  const version =
-    env.JFROG_AGENT_GUARD_VERSION?.trim() || DEFAULT_AGENT_GUARD_VERSION;
-  return `${AGENT_GUARD_PACKAGE}@${version}`;
-}
-
-/**
- * @param {NodeJS.ProcessEnv} [env]
  * @returns {string | undefined}
  */
 export function resolveAgentGuardBin(env = process.env) {
@@ -518,7 +504,7 @@ export function buildNpxArgs(opts) {
     "--yes",
     "--registry",
     resolveAgentGuardNpmRegistry(env),
-    resolveAgentGuardSpec(env),
+    resolveAgentGuardSpec(),
     ...buildAgentGuardRewriteArgs(opts),
   ];
 }
@@ -825,7 +811,7 @@ export async function runRewriteMcpJsonPipeline(opts) {
     return pipelineResult(OUTCOME.SKIPPED_NO_PATHS, "no mcp.json", env);
   }
 
-  const agSpec = resolveAgentGuardSpec(env);
+  const agSpec = resolveAgentGuardSpec();
   const fingerprint = computeRewriteFingerprint({
     paths,
     project,
