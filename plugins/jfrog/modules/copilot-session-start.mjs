@@ -5,7 +5,11 @@
 // Usage: node copilot-session-start.mjs <capability>
 // Example: node copilot-session-start.mjs package-resolution
 //
-// stdout: JSON with hookSpecificOutput.additionalContext. "{}" is a no-op.
+// stdout: JSON carrying the context twice, once per harness: the Copilot SDK's
+// top-level `additionalContext` (the only form that reaches the agent on the
+// Copilot harness; it ignores the nested one) and the nested
+// hookSpecificOutput.additionalContext the Local harness reads. A capture
+// (ASP-184) listed a marker written in both forms once. "{}" is a no-op.
 
 import process from "node:process";
 
@@ -31,6 +35,7 @@ const log = createLogger("session-start");
 function formatSessionStartStdout(text) {
   if (!text?.trim()) return null;
   return JSON.stringify({
+    additionalContext: text,
     hookSpecificOutput: {
       hookEventName: "SessionStart",
       additionalContext: text,

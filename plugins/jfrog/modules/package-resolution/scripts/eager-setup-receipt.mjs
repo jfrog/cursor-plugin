@@ -162,6 +162,18 @@ function receiptWithinTtl(configuredAt, ttlDays) {
   return age >= 0 && age < ttlMs;
 }
 
+/** Receipt reason for a container daemon that was not reachable. Transient. */
+export const DAEMON_UNAVAILABLE_REASON = "daemon-unavailable";
+
+/** A failed entry whose cause will fix itself (e.g. Docker not started yet). */
+function isTransientFailure(entry) {
+  return (
+    entry.status === "failed" &&
+    typeof entry.reason === "string" &&
+    entry.reason.startsWith(DAEMON_UNAVAILABLE_REASON)
+  );
+}
+
 /**
  * Decide whether `jf setup` can be SKIPPED for one (serverId, packageManager).
  *
@@ -188,6 +200,8 @@ export function evaluateSetupNeed(
   // whether the previous result was ok or failed.
   if (entry.repoKey !== repoKey)
     return { skip: false, reason: "repokey-changed" };
+  // A transient cause (daemon down) is retried every session, not once per TTL.
+  if (isTransientFailure(entry)) return { skip: false, reason: "failed-retry" };
   if (!receiptWithinTtl(entry.configuredAt, ttlDays))
     return {
       skip: false,

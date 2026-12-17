@@ -15,6 +15,14 @@ import path from "node:path";
 
 import { createLogger } from "../../core/logger.mjs";
 
+/**
+ * Status-line label for a package manager eager setup left alone because it
+ * already points elsewhere. `eager-setup.mjs` writes it and
+ * `render-instruction.mjs` matches it to render Decision step 3, so both
+ * must use this constant.
+ */
+export const CONFLICT_STATUS_LABEL = "left unchanged";
+
 const log = createLogger("setup-conflict");
 
 /**
@@ -91,6 +99,30 @@ export function parseNpmrcRegistries(body) {
   // real conflict but a foreign `@scope:registry=` is not (setup won't touch
   // it). Prefer the default; fall back to scoped only when no default is set.
   return def.length ? def : scoped;
+}
+
+/**
+ * Parse Yarn Classic default-registry lines from a `.yarnrc` body.
+ * Classic syntax is whitespace-separated: `registry "url"`, `registry url`,
+ * a quoted key (`"registry" "url"`), or a CLI-flag line (`--registry "url"`).
+ * Scoped `"@scope:registry"` lines are not the default and are ignored, like
+ * npm's. `#` starts a comment.
+ * @param {string} body
+ * @returns {string[]} registry URL values
+ */
+export function parseYarnrcRegistries(body) {
+  /** @type {string[]} */
+  const out = [];
+  for (const line of String(body || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const m = trimmed.match(/^(?:--)?(["']?)registry\1(?:\s*=\s*|\s+)(.+)$/i);
+    if (m) {
+      const url = stripWrappedQuotes(m[2].replace(/\s+#.*$/, "").trim());
+      if (url) out.push(url);
+    }
+  }
+  return out;
 }
 
 /**
@@ -241,6 +273,21 @@ function readNpmRegistries(home) {
     }
   }
   return [];
+}
+
+/**
+ * Yarn Classic stores `yarn config set registry` in the user-wide `~/.yarnrc`.
+ * @param {string} [home]
+ * @returns {string[]}
+ */
+function readYarnRegistries(home) {
+  const file = path.join(resolveHome(home), ".yarnrc");
+  if (!existsSync(file)) return [];
+  try {
+    return parseYarnrcRegistries(readFileSync(file, "utf8"));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -774,6 +821,13 @@ export function detectSetupConflict(packageManager, targetUrl, opts = {}) {
     // CLI builds that still configure pnpm by rewriting NPM_CONFIG_USERCONFIG.
     existing = [
       ...readPnpmRegistries(opts.home),
+      ...readNpmRegistries(opts.home),
+    ];
+  } else if (pm === "yarn") {
+    // Union: Yarn Classic reads the npm config before its own `registry`, so a
+    // foreign `~/.npmrc` beats `~/.yarnrc` and is what yarn uses today.
+    existing = [
+      ...readYarnRegistries(opts.home),
       ...readNpmRegistries(opts.home),
     ];
   } else if (pm === "pip" || pm === "pipenv") {

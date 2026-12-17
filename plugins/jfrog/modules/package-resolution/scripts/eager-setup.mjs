@@ -52,13 +52,18 @@ import {
   receiptEntry,
   evaluateSetupNeed,
   applySetupResult,
+  DAEMON_UNAVAILABLE_REASON,
 } from "./eager-setup-receipt.mjs";
 import {
   TYPE_TO_PACKAGE_MANAGERS,
   packageManagersForType,
   packageManagerBinaryOnPath,
 } from "./package-manager-family.mjs";
-import { detectSetupConflict } from "./setup-conflict.mjs";
+import {
+  CONFLICT_STATUS_LABEL,
+  detectSetupConflict,
+} from "./setup-conflict.mjs";
+import { assessYarnRoots, yarnSetupVerdict } from "./yarn-flavor.mjs";
 import { isMainEntry } from "../../core/entry.mjs";
 import { spawnJfSync } from "../../core/jf-process.mjs";
 import { envWithHookUserAgent } from "../../core/jf-user-agent.mjs";
@@ -162,11 +167,12 @@ export function computeEligibleJobs(governed, resolvedByType) {
  *   skippedConflict?: string[],
  *   skippedUnsupported?: string[],
  *   skippedUnparsed?: string[],
+ *   perCommand?: string[],
  *   setupBusy?: boolean,
  * }} parts
  * @returns {string} markdown note or ""
  */
-function statusNote({
+export function statusNote({
   configured,
   pending,
   deferred,
@@ -174,6 +180,7 @@ function statusNote({
   skippedConflict,
   skippedUnsupported,
   skippedUnparsed,
+  perCommand,
   setupBusy,
 }) {
   const parts = [];
@@ -187,6 +194,12 @@ function statusNote({
   if (configured.length) {
     parts.push(`already set up: ${configured.join(", ")}`);
   }
+  if (perCommand?.length) {
+    parts.push(
+      `set up user-wide, but not safe as a bare command; route per command ` +
+        `(Decision step 5, no bare command): ${perCommand.join("; ")}`,
+    );
+  }
   if (deferred.length) {
     parts.push(
       `could not set up last time (will try again later): ${deferred.join(", ")}`,
@@ -199,7 +212,7 @@ function statusNote({
   }
   if (skippedConflict?.length) {
     parts.push(
-      `left unchanged (already using another JFrog / registry): ` +
+      `${CONFLICT_STATUS_LABEL} (already using another JFrog / registry): ` +
         `${skippedConflict.join(", ")}. Ask the user: "Switch to this JFrog ` +
         `instance?" If they say yes, run \`jf setup <package-manager>\` ` +
         `(with \`--server-id\` / \`--repo\` as needed) only for each approved ` +
@@ -339,6 +352,12 @@ export async function orchestrateEagerSetup(ctx = {}) {
     // surfaces an actionable "update the JFrog CLI" note instead of silently
     // sitting in the background worker's skip log.
     const supported = supportedPackageManagers();
+    const roots = ctx.workspaceRoots?.length
+      ? ctx.workspaceRoots
+      : [process.cwd()];
+    // Yarn is judged in every root: the status note covers the whole session.
+    let yarnAssessment = null;
+    const assessYarn = () => (yarnAssessment ??= assessYarnRoots(roots, url));
 
     const configured = [];
     const pending = [];
@@ -347,7 +366,25 @@ export async function orchestrateEagerSetup(ctx = {}) {
     const skippedConflict = [];
     const skippedUnsupported = [];
     const skippedUnparsed = [];
+    const perCommand = [];
     const toRun = [];
+    // "already set up" is the agent's cue to run a bare command, and a bare
+    // `yarn` is never safe: Yarn 1 sends the registry token for unscoped
+    // packages only with `always-auth`, which it reads from `~/.npmrc` or the
+    // environment, never from the `~/.yarnrc` that `jf setup yarn` writes. So a
+    // set-up Classic yarn is always listed per command, together with any root
+    // where `~/.yarnrc` does not reach (a Berry root, or a project registry or
+    // lockfile that names another host).
+    const markConfigured = (packageManager) => {
+      if (packageManager === "yarn") {
+        const { notes } = assessYarn();
+        perCommand.push(
+          `yarn (${[...notes, "Yarn Classic sends the token only with always-auth, so every yarn command carries `npm_config_always_auth=true`"].join("; ")})`,
+        );
+        return;
+      }
+      configured.push(packageManager);
+    };
     for (const job of jobs) {
       // Binary probe in the orchestrator so the injected note can list skips
       // before the detached worker runs (PATH walk — no spawn). Worker re-checks.
@@ -382,6 +419,21 @@ export async function orchestrateEagerSetup(ctx = {}) {
         );
         continue;
       }
+      // Yarn Berry/unknown: skip with a logged reason, no receipt (not a
+      // failure). Checked before the conflict check: `~/.yarnrc` and `~/.npmrc`
+      // do not matter to Berry, so a Berry-only session must not report a
+      // conflict (and an offer to switch) for files Berry never reads. It also
+      // keeps a Classic receipt from reading "already set up" in a Berry project.
+      if (job.packageManager === "yarn") {
+        const { classicRoot, notes } = assessYarn();
+        if (!classicRoot) {
+          log.info("eager skip: yarn is not Classic", {
+            type: job.type,
+            reason: notes.join("; "),
+          });
+          continue;
+        }
+      }
       const conflict = detectSetupConflict(job.packageManager, url);
       if (conflict.conflict) {
         const hostHint =
@@ -412,7 +464,7 @@ export async function orchestrateEagerSetup(ctx = {}) {
         // this session (no jf setup, no WARN), but surface it in the note.
         if (need.reason === "failed-deferred")
           deferred.push(job.packageManager);
-        else configured.push(job.packageManager);
+        else markConfigured(job.packageManager);
         continue;
       }
       pending.push(job.packageManager);
@@ -435,7 +487,13 @@ export async function orchestrateEagerSetup(ctx = {}) {
         );
       } else {
         const payload = Buffer.from(
-          JSON.stringify({ serverId, url, jobs: toRun }),
+          JSON.stringify({
+            serverId,
+            url,
+            jobs: toRun,
+            // `jf setup yarn` runs in the first Classic root.
+            projectDir: yarnAssessment?.classicRoot ?? roots[0],
+          }),
           "utf8",
         ).toString("base64");
         spawnWorker(payload, toRun.length);
@@ -451,7 +509,7 @@ export async function orchestrateEagerSetup(ctx = {}) {
           for (const job of toRun) {
             const entry = receiptEntry(after, serverId, job.packageManager);
             if (entry?.status === "ok" && entry.repoKey === job.repoKey) {
-              configured.push(job.packageManager);
+              markConfigured(job.packageManager);
             } else if (
               entry?.status === "failed" &&
               entry.repoKey === job.repoKey
@@ -480,6 +538,7 @@ export async function orchestrateEagerSetup(ctx = {}) {
       skippedConflict,
       skippedUnsupported,
       skippedUnparsed,
+      perCommand,
       setupBusy,
     });
   } catch (err) {
@@ -731,14 +790,44 @@ function extractJfError(stdout, stderr) {
   return detail.slice(0, 300);
 }
 
+/** Container CLIs whose `jf setup` runs `<cli> login` and so needs a daemon. */
+const CONTAINER_CLIS = new Set(["docker", "podman"]);
+/** Timeout (ms) for the cheap `<cli> info` daemon probe. */
+const DAEMON_CHECK_TIMEOUT_MS = 5_000;
+
+/**
+ * `docker info` / `podman info` with a short timeout. `jf setup docker|podman`
+ * only runs `<cli> login`, which needs a running daemon (podman on macOS needs
+ * `podman machine`). Non-container managers always report up.
+ * @param {string} packageManager
+ * @returns {boolean}
+ */
+function containerDaemonUp(packageManager) {
+  if (!CONTAINER_CLIS.has(packageManager)) return true;
+  const res = spawnSync(packageManager, ["info"], {
+    stdio: "ignore",
+    timeout:
+      Number(process.env.JFROG_TEST_DAEMON_CHECK_TIMEOUT_MS) ||
+      DAEMON_CHECK_TIMEOUT_MS,
+  });
+  // Test hook: a binary that is only *assumed* present has no daemon to ask.
+  if (
+    res.error?.code === "ENOENT" &&
+    process.env.JFROG_TEST_ASSUME_PACKAGE_MANAGERS_PRESENT
+  )
+    return true;
+  return !res.error && res.status === 0;
+}
+
 /**
  * Run `jf setup <packageManager> --server-id --repo` with a per-PM timeout.
  * @param {string} packageManager
  * @param {string} serverId
  * @param {string} repoKey
+ * @param {string} [cwd] working directory (yarn: where its flavor was checked)
  * @returns {{ ok: true } | { ok: false, reason: string }}
  */
-function runJfSetup(packageManager, serverId, repoKey) {
+function runJfSetup(packageManager, serverId, repoKey, cwd) {
   const args = [
     "setup",
     packageManager,
@@ -747,10 +836,15 @@ function runJfSetup(packageManager, serverId, repoKey) {
     "--repo",
     repoKey,
   ];
+  const env = envWithHookUserAgent(process.env);
+  // `jf setup yarn` shells out to `yarn config set` in the project directory;
+  // Yarn Classic would first run the repo's `.yarnrc` `yarn-path` target.
+  if (packageManager === "yarn") env.YARN_IGNORE_PATH = "1";
   const res = spawnJfSync(args, {
+    ...(cwd ? { cwd } : {}),
     encoding: "utf8",
     timeout: PER_PACKAGE_MANAGER_TIMEOUT_MS,
-    env: envWithHookUserAgent(process.env),
+    env,
   });
   if (res.error) {
     return { ok: false, reason: `spawn error: ${res.error.message}` };
@@ -767,10 +861,13 @@ function runJfSetup(packageManager, serverId, repoKey) {
 /**
  * Background worker body. Acquire lock → re-check receipt → `jf setup` per job →
  * record results → release lock. Best-effort; never throws to the caller.
- * @param {{ serverId:string, url:string, jobs:{type:string,repoKey:string,packageManager:string}[] }} payload
+ * @param {{ serverId:string, url:string, projectDir?:string, jobs:{type:string,repoKey:string,packageManager:string}[] }} payload
  */
 export async function runWorker(payload) {
   const { serverId, url, jobs } = payload;
+  // The directory the yarn flavor is judged in is also where `jf setup yarn`
+  // runs: Berry writes `.yarnrc.yml` into its cwd, so the two must not differ.
+  const projectDir = payload.projectDir || process.cwd();
   if (!Array.isArray(jobs) || !jobs.length) return;
 
   if (!acquireLock(serverId, jobs.length)) return;
@@ -788,6 +885,16 @@ export async function runWorker(payload) {
           packageManager: job.packageManager,
         });
         continue;
+      }
+      if (job.packageManager === "yarn") {
+        const verdict = yarnSetupVerdict(projectDir);
+        if (!verdict.ok) {
+          log.info("worker skip: yarn is not Classic", {
+            type: job.type,
+            reason: verdict.reason,
+          });
+          continue;
+        }
       }
       const need = evaluateSetupNeed(root, {
         serverId,
@@ -838,7 +945,19 @@ export async function runWorker(payload) {
         continue;
       }
 
-      const result = runJfSetup(job.packageManager, serverId, job.repoKey);
+      // Daemon down is not a bad repo key: record a transient cause so the
+      // next session retries instead of waiting out the failure TTL.
+      const result = containerDaemonUp(job.packageManager)
+        ? runJfSetup(
+            job.packageManager,
+            serverId,
+            job.repoKey,
+            job.packageManager === "yarn" ? projectDir : undefined,
+          )
+        : {
+            ok: false,
+            reason: `${DAEMON_UNAVAILABLE_REASON}: \`${job.packageManager} info\` failed; start ${job.packageManager} and open a new session`,
+          };
       if (result.ok) {
         applySetupResult(root, {
           serverId,

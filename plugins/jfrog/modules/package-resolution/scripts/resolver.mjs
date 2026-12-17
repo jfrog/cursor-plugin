@@ -36,6 +36,7 @@ import { proxyFetch } from "../../core/proxy-fetch.mjs";
 import {
   BROKEN_KEY_CAUSES,
   PACKAGE_TYPES,
+  helmLayoutOf,
   repoMatchesPackageType,
 } from "./repo-types.mjs";
 import {
@@ -102,7 +103,7 @@ export function getResolveSessionMeta() {
   return SESSION.meta;
 }
 
-function urlFor(type, repoKey, base) {
+function urlFor(type, repoKey, base, layout) {
   switch (type) {
     case "npm":
       return `${base}/api/npm/${repoKey}/`;
@@ -116,7 +117,11 @@ function urlFor(type, repoKey, base) {
     case "docker":
       return new URL(base).host + "/" + repoKey;
     case "helm":
-      return `${base}/${repoKey}/`;
+      // OCI unless verify proved a classic (`helm`) repo; `jf setup helm` only
+      // runs `helm registry login`, which serves oci:// refs.
+      return layout === "classic"
+        ? `${base}/${repoKey}/`
+        : `oci://${new URL(base).host}/${repoKey}`;
     case "nuget":
       return `${base}/api/nuget/v3/${repoKey}/index.json`;
     default:
@@ -163,6 +168,22 @@ function normalizeUnresolved(raw) {
   return out;
 }
 
+/** Verified Helm layout (`oci` | `classic`); absent when never verified. */
+function normalizeLayouts(raw) {
+  return raw?.helm === "classic" || raw?.helm === "oci"
+    ? { helm: raw.helm }
+    : {};
+}
+
+/**
+ * A helm repo cached with no recorded layout (a pre-layout entry, or one
+ * written while verify was off): restoring it after a failed verify, which only
+ * runs with verifyRepos on, would render it as `oci://` even if it is classic.
+ */
+function helmLayoutUnknown(type, entry) {
+  return type === "helm" && !entry.layouts?.helm;
+}
+
 function normalizeServerEntry(entry) {
   if (!entry?.repositories || typeof entry.repositories !== "object")
     return null;
@@ -173,6 +194,7 @@ function normalizeServerEntry(entry) {
     agentsConfigMtimeMs: entry.agentsConfigMtimeMs,
     url: typeof entry.url === "string" ? entry.url : null,
     unresolved: normalizeUnresolved(entry.unresolved),
+    layouts: normalizeLayouts(entry.layouts),
   };
 }
 
@@ -323,7 +345,7 @@ function entryToByType(entry, base) {
     byType[type] = {
       type,
       repoKey,
-      baseUrl: urlFor(type, repoKey, base),
+      baseUrl: urlFor(type, repoKey, base, entry.layouts?.[type]),
     };
   }
   return byType;
@@ -341,6 +363,7 @@ async function refreshServerCache(
 ) {
   const base = id ? `${id.url}/artifactory` : "";
   const repositories = {};
+  const layouts = {};
   const pr = loadAgentsConfig().packageResolution;
   const verifyRepos = pr.verifyRepos;
   const adminRepos = pr.defaultGlobalRepos ?? {};
@@ -379,17 +402,25 @@ async function refreshServerCache(
           type,
           repoKey,
           verified: matchesType,
+          layout: type === "helm" && config ? helmLayoutOf(config) : undefined,
           cause: config && !matchesType ? "package-type-mismatch" : fetchCause,
         };
       }),
     );
-    for (const { type, repoKey, verified: isVerified, cause } of verified) {
+    for (const {
+      type,
+      repoKey,
+      verified: isVerified,
+      cause,
+      layout,
+    } of verified) {
       if (!isVerified) {
         log.warn("repo verify failed", { type, repoKey, serverId, cause });
         SESSION.unresolvedCauses[type] = { repoKey, cause };
         continue;
       }
       repositories[type] = repoKey;
+      if (layout) layouts[type] = layout;
       log.debug("resolved from agents-conf.json (verified)", { type, repoKey });
     }
   } else {
@@ -435,6 +466,7 @@ async function refreshServerCache(
       let droppedBroken = false;
       for (const [type, repoKey] of Object.entries(priorEntry.repositories)) {
         if (!repoKey || repoKey !== adminRepos[type]) continue;
+        if (helmLayoutUnknown(type, priorEntry)) continue;
         // 404 and a wrong package type are not a blip. Restoring the prior
         // key would keep routing to it for the whole cache lifetime, and
         // would hide the cause from the scaffold prune.
@@ -498,8 +530,10 @@ async function refreshServerCache(
       // currently configures — a changed key means the current config no
       // longer authorizes it, so the type stays unresolved instead.
       if (repoKey !== adminRepos[type]) continue;
+      if (helmLayoutUnknown(type, priorEntry)) continue;
       if (provedBrokenKey(type)) continue;
       repositories[type] = repoKey;
+      if (priorEntry.layouts?.[type]) layouts[type] = priorEntry.layouts[type];
       const failure = SESSION.unresolvedCauses[type];
       if (failure?.repoKey === repoKey) retainedFailures[type] = { ...failure };
       delete SESSION.unresolvedCauses[type];
@@ -519,6 +553,7 @@ async function refreshServerCache(
     agentsConfigMtimeMs,
     url: id?.url ?? null,
     ...(Object.keys(unresolved).length ? { unresolved } : {}),
+    ...(Object.keys(layouts).length ? { layouts } : {}),
   };
 
   root.servers[serverId] = entry;
@@ -569,6 +604,20 @@ async function loadFreshCacheEntry(serverId, id = identityOrNull()) {
     log.debug("cache entry has failed types past the recheck window", {
       serverId,
       failed: retryable.map(([type]) => type).join(","),
+    });
+    return null;
+  }
+
+  // Entries written before the layout was recorded cannot say whether a
+  // verified helm repo is classic or OCI; answering from them would route a
+  // classic repo to oci://. Verify again once.
+  if (
+    entry.source === "verified" &&
+    entry.repositories.helm &&
+    helmLayoutUnknown("helm", entry)
+  ) {
+    log.debug("cache entry has a helm repo with no recorded layout", {
+      serverId,
     });
     return null;
   }
@@ -698,12 +747,14 @@ async function applyWorkspaceOverlay(
             type,
             repoKey,
             verified: Boolean(config && repoMatchesPackageType(config, type)),
+            layout:
+              type === "helm" && config ? helmLayoutOf(config) : undefined,
           };
         }),
       )
     : requested.map(({ type, repoKey }) => ({ type, repoKey, verified: true }));
 
-  for (const { type, repoKey, verified } of validated) {
+  for (const { type, repoKey, verified, layout } of validated) {
     if (!verified) {
       log.warn("workspace repo verify failed", {
         type,
@@ -716,7 +767,7 @@ async function applyWorkspaceOverlay(
     SESSION.byType[type] = {
       type,
       repoKey,
-      baseUrl: urlFor(type, repoKey, base),
+      baseUrl: urlFor(type, repoKey, base, layout),
     };
     overridden.push(`${type}:${repoKey}`);
     declared.push(type);

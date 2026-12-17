@@ -76,18 +76,25 @@ export function readStdin({ idleMs = 50, maxAfterFirstByteMs } = {}) {
   });
 }
 
+// `session_id` is what Claude, Codex, Cursor and the Copilot SDK's snake_case
+// shape (PascalCase event) send; the SDK's camelCase shape (camelCase event)
+// sends `sessionId`.
 export function parseSessionId(stdinRaw) {
   if (!stdinRaw) return undefined;
   try {
-    return JSON.parse(stdinRaw)?.session_id;
+    const payload = JSON.parse(stdinRaw);
+    return [payload?.session_id, payload?.sessionId].find(
+      (id) => typeof id === "string",
+    );
   } catch {
     return undefined;
   }
 }
 
-// Claude's documented SessionStart sources. VS Code Copilot documents only
-// "new", so the two sets stay disjoint and neither can claim the other's
-// sessions.
+// Claude's documented SessionStart sources. The Copilot SDK documents
+// startup | resume | new, so "startup" and "resume" are shared and only "new"
+// is Copilot's alone: those two are told apart by isCopilotSdkPayload() below,
+// not by source.
 const CLAUDE_SESSION_SOURCES = new Set([
   "startup",
   "resume",
@@ -129,6 +136,34 @@ function isDevinPayload(p, env) {
   return Boolean(env?.DEVIN_PROJECT_DIR) && !p.transcript_path;
 }
 
+// The Copilot harness (GitHub Copilot SDK; VS Code's default since 1.143)
+// documents two SessionStart shapes, chosen by how the hook's event is named in
+// the hook file: snake_case for a PascalCase `SessionStart` (hook_event_name,
+// session_id, an ISO `timestamp`, cwd, source, initial_prompt) and camelCase for
+// `sessionStart` (sessionId, a millisecond `timestamp`, cwd, source,
+// initialPrompt; no hook_event_name). Its `source` is startup | resume | new,
+// two of which are Claude's, so the fields only the SDK documents decide: the
+// camelCase `sessionId` key none of the others uses, or a `timestamp` with no
+// `transcript_path`. Claude and Codex always send a transcript_path and the SDK
+// documents none, so a timestamp either of them adds can't claim their payload.
+// The timestamp's type and format are not checked. Devin sends no
+// transcript_path either, so a Devin payload that gains a timestamp would be
+// named copilot.
+// A capture in VS Code (ASP-184, 2026-12-16) matched both shapes and showed no
+// transcript_path on either. It only sent source "new", so the startup and
+// resume cases rest on the docs.
+// https://docs.github.com/en/copilot/reference/hooks-reference
+function isCopilotSdkPayload(p) {
+  if (typeof p.sessionId === "string" && p.hook_event_name === undefined) {
+    return true;
+  }
+  return (
+    p.hook_event_name === "SessionStart" &&
+    p.timestamp !== undefined &&
+    !p.transcript_path
+  );
+}
+
 // Positively identify the harness that invoked this hook from its stdin
 // payload. Returns "cursor", "copilot", "codex", "devin", "claude_code", or
 // null when no harness left a fingerprint (no stdin — e.g. terminal smoke
@@ -152,6 +187,8 @@ export function detectHarness(stdinRaw, env = process.env) {
     if (p.cursor_version || p.agent_type === "cursor") {
       return "cursor";
     }
+    // Before the SessionStart block: its Claude sources are shared with Copilot.
+    if (isCopilotSdkPayload(p)) return "copilot";
     if (p.hook_event_name === "SessionStart") {
       // Copilot's documented `new` source is decisive. Current VS Code payloads
       // also include a transcript_path, so path presence cannot classify Claude
