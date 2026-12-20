@@ -26,7 +26,7 @@
 //     blocks, because it rides in the JSON payload.
 //
 //  3. The governed machine cannot choose the agent-guard version. The vendored launcher runs the
-//     exact GOVERNANCE_AGENT_GUARD_VERSION from modules/core/rewrite-mcp-json.mjs (the Claude
+//     exact GOVERNANCE_AGENT_GUARD_VERSION from modules/core/agent-guard-version.mjs (the Claude
 //     plugin directory blocks a launcher without an exact version), so neither the hook string
 //     nor an environment variable may select a different one.
 //
@@ -49,8 +49,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 // The exact agent-guard version the vendored launcher runs. Read from the vendored module so a
 // sync that bumps the pin does not need a validator edit.
 const pinnedVersion = /GOVERNANCE_AGENT_GUARD_VERSION\s*=\s*"([^"]+)"/.exec(
-  readFileSync(path.join(repoRoot, "plugins/jfrog/modules/core/rewrite-mcp-json.mjs"), "utf8"))?.[1];
-if (!pinnedVersion) throw new Error("GOVERNANCE_AGENT_GUARD_VERSION not found in the vendored rewrite-mcp-json.mjs");
+  readFileSync(path.join(repoRoot, "plugins/jfrog/modules/core/agent-guard-version.mjs"), "utf8"))?.[1];
+if (!pinnedVersion) throw new Error("GOVERNANCE_AGENT_GUARD_VERSION not found in the vendored agent-guard-version.mjs");
 const pinnedSpec = `@jfrog/agent-guard@${pinnedVersion}`;
 const pluginRoot = path.join(repoRoot, "plugins", "jfrog");
 const hooks = JSON.parse(readFileSync(path.join(pluginRoot, "hooks", "hooks.json"), "utf8"));

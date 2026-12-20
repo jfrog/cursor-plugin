@@ -2,8 +2,9 @@
 // Agent Guard launcher for the skill-governance hooks.
 //   node enforce-skill.mjs --client <claude-code|cursor|vscode> [--prefer-offline]
 //
-// Starts `npx @jfrog/agent-guard --enforce-skill --client <name> --server
-// <id> [--project <key>]`. The server and project are the AI Governance ones
+// Starts `npx @jfrog/agent-guard@<GOVERNANCE_AGENT_GUARD_VERSION>
+// --enforce-skill --client <name> --server <id> [--project <key>]`.
+// The server and project are the AI Governance ones
 // from setup.json: the server is "" when none is set, and --project is left
 // out when no project is saved or no server is sent. The hook string is only
 // `node` plus this file: VS Code (and Claude Code without Git Bash) runs
@@ -37,10 +38,8 @@ import process from "node:process";
 import { isMainEntry } from "./entry.mjs";
 import { resolveAiGovernanceConfig } from "./jfrog-ai-governance-config.mjs";
 import { createLogger } from "./logger.mjs";
-import {
-  GOVERNANCE_AGENT_GUARD_SPEC,
-  resolveAgentGuardNpmRegistry,
-} from "./rewrite-mcp-json.mjs";
+import { GOVERNANCE_AGENT_GUARD_SPEC } from "./agent-guard-version.mjs";
+import { resolveAgentGuardNpmRegistry } from "./rewrite-mcp-json.mjs";
 
 const log = createLogger("enforce-skill");
 
