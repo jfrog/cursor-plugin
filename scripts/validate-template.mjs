@@ -356,6 +356,16 @@ async function main() {
     const mcpPath = path.join(pluginDir, "mcp.json");
     if (!(await pathExists(mcpPath))) {
       addWarning(`${entry.name}: no mcp.json file found (only needed when using MCP servers).`);
+    } else {
+      // The jfrog MCP entry marks its calls with one fixed header, so the JFrog MCP server can
+      // tell them from hand-added entries. Never change the value: users would sign in again.
+      const mcp = await readJsonFile(mcpPath, `${entry.name} mcp.json`);
+      const jfrog = mcp?.mcpServers?.jfrog;
+      if (jfrog && jfrog.headers?.["X-Agent-Plugin"] !== "cursor") {
+        addError(
+          `${entry.name}: mcp.json jfrog server must send the header "X-Agent-Plugin: cursor" (found ${JSON.stringify(jfrog.headers?.["X-Agent-Plugin"])}).`
+        );
+      }
     }
   }
 
