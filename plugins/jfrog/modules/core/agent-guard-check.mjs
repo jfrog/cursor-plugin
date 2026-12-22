@@ -24,10 +24,16 @@ import { proxyFetch } from "./proxy-fetch.mjs";
 
 export const SETTINGS_PATH =
   "/ml/core/api/v1/administration/account-settings/mcp_gateway_plugin_enabled";
-// Self-hosted JPDs serve the same API behind `/bridge-client`. Tried ONLY
-// after the root path 404s, so SaaS still costs exactly one request.
+// A 404, a 307 (aisec isn't registered on this JPD) or another redirect the
+// gate doesn't follow moves on to SETTINGS_PATH. Redirects on the same server
+// are followed first.
+export const AISEC_SETTINGS_PATH = "/aisec/api/v1/enforcement/settings";
+// Self-hosted JPDs serve SETTINGS_PATH behind `/bridge-client`. Tried ONLY
+// after the root path 404s.
 export const BRIDGE_CLIENT_PREFIX = "/bridge-client";
 export const REQUEST_TIMEOUT_MS = 5000;
+// Enough for a proxy chain, and ends a loop.
+const MAX_REDIRECTS = 5;
 
 export const EXIT_ENABLED = 0;
 export const EXIT_DISABLED = 1;
@@ -173,8 +179,13 @@ function resolveFromCliConfig(opts) {
   };
 }
 
-/** Drops the internal `notFound` marker from a fetchSetting() result. */
-function strip({ notFound: _notFound, ...result }) {
+/** Drops the internal markers from a fetchSetting() result. */
+function strip({
+  notFound: _notFound,
+  redirected: _redirected,
+  unrecognized: _unrecognized,
+  ...result
+}) {
   return result;
 }
 
@@ -193,6 +204,21 @@ export async function isGatewayPluginEnabled(baseUrl, token, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
 
   const root = baseUrl.replace(/\/+$/, "").replace(/\/artifactory$/, "");
+
+  const aisecResult = await fetchSetting(root + AISEC_SETTINGS_PATH, token, {
+    debug,
+    fetchFn,
+    timeoutMs,
+    redirect: "manual",
+  });
+  if (
+    !aisecResult.notFound &&
+    !aisecResult.redirected &&
+    !aisecResult.unrecognized
+  ) {
+    return strip(aisecResult);
+  }
+  debug(`${AISEC_SETTINGS_PATH} is not served here; asking ${SETTINGS_PATH}.`);
 
   const rootResult = await fetchSetting(root + SETTINGS_PATH, token, {
     debug,
@@ -217,9 +243,39 @@ export async function isGatewayPluginEnabled(baseUrl, token, opts = {}) {
 }
 
 /**
+ * Where a redirect the gate follows itself leads, or null when it is not
+ * followed: a 307, which the caller reads, or a move to another host or port,
+ * or from https to http, since each request carries the token.
+ *
+ * @param {Response} response
+ * @param {URL} current
+ */
+function followableRedirect(response, current) {
+  const { status } = response;
+  if (status < 300 || status >= 400 || status === 307) return null;
+  const location = response.headers.get("location");
+  if (!location) return null;
+  let next;
+  try {
+    next = new URL(location, current);
+  } catch {
+    return null;
+  }
+  const sameServer =
+    next.hostname === current.hostname && next.port === current.port;
+  const safeScheme =
+    next.protocol === current.protocol || next.protocol === "https:";
+  return sameServer && safeScheme ? next : null;
+}
+
+/**
  * One HTTP attempt against a fully-built settings URL. `notFound` marks the
- * 404 that triggers the `/bridge-client` retry; callers strip it before
- * returning so the public result shape is unchanged.
+ * 404 that triggers the next attempt, and `redirected` a redirect left
+ * unfollowed (a 307, or one to another server) and `unrecognized` a 2xx that
+ * isn't JSON, which both do so for aisec. Callers strip them before returning
+ * so the public result shape is unchanged. fetch follows redirects by default, which would hide aisec's 307
+ * behind the page it points to; `redirect: "manual"` returns it as it came, at
+ * any hop, and follows the other redirects here, on the same server.
  *
  * @param {string} url
  * @param {string} token
@@ -227,37 +283,65 @@ export async function isGatewayPluginEnabled(baseUrl, token, opts = {}) {
  *   fetchFn: typeof fetch,
  *   timeoutMs: number,
  *   debug: (message: string) => void,
+ *   redirect?: RequestRedirect,
  * }} opts
  */
-async function fetchSetting(url, token, { debug, fetchFn, timeoutMs }) {
+async function fetchSetting(
+  url,
+  token,
+  { debug, fetchFn, timeoutMs, redirect = "follow" },
+) {
   debug(`Fetching gateway plugin setting from ${url}`);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchFn(url, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        "User-Agent": skillsProductUserAgent(),
-      },
-      signal: controller.signal,
-    });
+    const request = (target) =>
+      fetchFn(target, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "User-Agent": skillsProductUserAgent(),
+        },
+        redirect,
+        signal: controller.signal,
+      });
+    let response = await request(url);
+    let current = new URL(url);
+    for (let hop = 0; redirect === "manual" && hop < MAX_REDIRECTS; hop++) {
+      const next = followableRedirect(response, current);
+      if (!next) break;
+      current = next;
+      response = await request(current.href);
+    }
     if (!response.ok) {
       debug(`Settings request returned HTTP ${response.status}.`);
       return {
         ok: false,
         notFound: response.status === 404,
+        redirected: response.status >= 300 && response.status < 400,
         reason: `settings endpoint returned HTTP ${response.status}`,
       };
     }
-    const data = await response.json();
+    let data;
+    try {
+      data = await response.json();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      debug(`Settings response is not JSON: ${error.message}`);
+      return {
+        ok: false,
+        unrecognized: true,
+        reason: `settings endpoint unreachable (${error.message})`,
+      };
+    }
     const unwrap = (v) => (v !== null && typeof v === "object" ? v?.value : v);
     const container = data?.settings ?? data;
     const named =
       container?.mcpGatewayPluginEnabled ??
-      container?.mcp_gateway_plugin_enabled;
+      container?.mcp_gateway_plugin_enabled ??
+      container?.["mcp-gateway-plugin-enabled"]; // aisec
     const value =
       typeof data === "boolean"
         ? data
