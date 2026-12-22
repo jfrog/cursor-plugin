@@ -29,14 +29,6 @@
         "timeout": 30,
         "failClosed": false
       }
-    ],
-    "postToolUse": [
-      {
-        "command": "node \"./modules/core/enforce-skill.mjs\" --client cursor --prefer-offline",
-        "matcher": "Read",
-        "timeout": 30,
-        "failClosed": false
-      }
     ]
   }
 }
