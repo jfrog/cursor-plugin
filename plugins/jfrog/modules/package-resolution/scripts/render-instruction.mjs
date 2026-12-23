@@ -27,6 +27,7 @@ import { globalDeclaredTypes } from "../../core/agents-config.mjs";
 import { IdentityCause, getPlatformIdentity } from "../../core/jf-identity.mjs";
 import { BROKEN_KEY_CAUSES } from "./repo-types.mjs";
 import { CONFLICT_STATUS_LABEL } from "./setup-conflict.mjs";
+import { detectPoetryProject } from "./poetry-project.mjs";
 
 const log = createLogger("render-instruction");
 
@@ -248,13 +249,13 @@ function routeHint(type, r) {
       return (
         "`npm install <pkg> --registry <URL>`, `pnpm add <pkg> --registry <URL>`, " +
         "Yarn Classic `npm_config_always_auth=true yarn add <pkg> --registry <URL>` " +
-        "(the prefix is an env var, not a registry flag, and is always needed: Yarn 1 sends the token for unscoped packages only with it, so a bare `yarn add` gets a 401), " +
+        "(an env var, not a registry flag, always needed: else a bare `yarn add` gets a 401), " +
         "Yarn Berry `YARN_NPM_REGISTRY_SERVER=<URL> YARN_NPM_ALWAYS_AUTH=true yarn add <pkg>`; " +
-        "write a `VAR=value` prefix per shell: bash `VAR=1 yarn add …`, PowerShell `$env:VAR='1'; yarn add …`, cmd `set VAR=1&& yarn add …`; " +
-        "its credential is the user's own `npmAuthToken` in `~/.yarnrc.yml` (the user adds it " +
-        "there in an editor; `yarn config set` needs the value on the command line), never a token on a command line. " +
-        "Corepack's own Yarn download is outside this routing: if it fails, tell the user, never change `packageManager` or install yarn globally. " +
-        "Classic `yarn.lock` public `resolved` URLs must be regenerated"
+        "env prefix in PowerShell `$env:VAR='1'; yarn add …`, cmd `set VAR=1&& yarn add …`; " +
+        "Berry's token: the user's own `npmAuthToken` in `~/.yarnrc.yml`, added in an editor " +
+        "(not `yarn config set`), never a token on a command line. " +
+        "If Corepack's own Yarn download fails, tell the user; never change `packageManager` or install yarn globally. " +
+        "Classic `yarn.lock` `resolved` URLs: swap `http(s)://registry.yarnpkg.com/` or `http(s)://registry.npmjs.org/` for `<URL>`; URLs not under `<URL>`: ask first"
       );
     case "pypi":
       return (
@@ -459,6 +460,47 @@ function buildDockerSection(governed, resolved) {
   return "\n## Docker (before any image reference)\n\n" + body + "\n";
 }
 
+// The "## Poetry" section, rendered ONLY when pypi is governed and resolved and
+// the workspace is a Poetry project (ASP-143). `jf setup poetry` stores only
+// credentials and a named repo in Poetry's own user settings, and Poetry has no
+// global default index, so nothing redirects installs until the project's
+// `pyproject.toml` declares the repo as a source. APR never auto-runs it.
+// The source is named after the repo key: that is the name `jf setup poetry`
+// files the credentials under (`http-basic.<repo-key>`).
+export function buildPoetrySection(governed, resolved, poetryProject) {
+  const r = resolved.pypi;
+  if (!poetryProject || !governed.includes("pypi") || !r) return "";
+  const intro = [
+    "",
+    "## Poetry (Poetry project)",
+    "",
+    "Poetry ignores `pip.conf`/`PIP_INDEX_URL`: `poetry add|install|update|lock` hit PyPI until `pyproject.toml`",
+    "has the pypi repo as a primary source. Never run `poetry self ...` (no project source applies).",
+  ];
+  // Cases where the source cannot be added safely: say so instead of a command
+  // that fails or leaks. Poetry reserves the source name `pypi`; a source over
+  // http sends the `http-basic.<repo-key>` credentials in clear text.
+  const blocker = /^pypi$/i.test(r.repoKey)
+    ? "Repo key `pypi` is a source name Poetry reserves: do not run `poetry source add`; stop and tell the user to use another repo key."
+    : !/^https:\/\//i.test(r.baseUrl)
+      ? "The platform URL is not `https://`: a source would send credentials in clear text. Do not add it; stop and tell the user."
+      : "";
+  if (blocker) return [...intro, "Do not run those. " + blocker, ""].join("\n");
+  return [
+    ...intro,
+    "Before the project commands, unless it already does:",
+    `1. \`poetry source add --priority=primary ${r.repoKey} ${r.baseUrl}\` (Poetry 1.5+; older: tell the user); say you edit \`pyproject.toml\`.`,
+    "   Any other source not `explicit` (`pypi`/`pypi.org`, a mirror; any or no priority), or that name on another",
+    "   URL/priority: ask before removing/replacing it; on no, stop (no `poetry add|install|lock`).",
+    "2. Setup skill for credentials (`jf setup poetry`, source name = repo key).",
+    "   No token in `pyproject.toml` or argv.",
+    "3. No `--source PyPI`, public source or `jf poetry ...`. Sources changed and `poetry.lock` exists: run `poetry lock`",
+    "   (Poetry 1.x: `poetry lock --no-update`) and say so.",
+    "4. Then run the user's command.",
+    "",
+  ].join("\n");
+}
+
 // Agent Guard carve-out only when npm is governed (the exception is npm-scoped).
 function buildAgentGuardSection(governed) {
   if (!governed.includes("npm")) return "";
@@ -589,6 +631,8 @@ export async function renderInstruction(flag, ctx = {}) {
       governed,
       resolved,
       autoSetupStatus: ctx.autoSetupStatus,
+      poetryProject:
+        governed.includes("pypi") && detectPoetryProject(ctx.workspaceRoots),
     });
   }
 
@@ -636,12 +680,12 @@ export async function renderInstruction(flag, ctx = {}) {
  * CRLF copy of the template (Windows checkouts): the `{{DECISION_SETUP_STEPS}}`
  * line must disappear whole whatever the line ending.
  * @param {string} template
- * @param {{ governed: string[], resolved: object, autoSetupStatus?: string }} parts
+ * @param {{ governed: string[], resolved: object, autoSetupStatus?: string, poetryProject?: boolean }} parts
  * @returns {string}
  */
 export function fillRoutingTemplate(
   template,
-  { governed, resolved, autoSetupStatus },
+  { governed, resolved, autoSetupStatus, poetryProject = false },
 ) {
   return template
     .replace(
@@ -658,6 +702,9 @@ export function fillRoutingTemplate(
     )
     .replace(/\{\{DOCKER_SECTION\}\}/g, () =>
       buildDockerSection(governed, resolved),
+    )
+    .replace(/\{\{POETRY_SECTION\}\}/g, () =>
+      buildPoetrySection(governed, resolved, poetryProject),
     )
     .replace(/\{\{AGENT_GUARD_SECTION\}\}/g, buildAgentGuardSection(governed))
     .replace(/\{\{AUTO_SETUP_STATUS\}\}/g, () =>

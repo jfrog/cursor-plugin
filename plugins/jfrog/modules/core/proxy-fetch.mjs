@@ -95,9 +95,10 @@ export function proxyFor(target, env = process.env) {
  * `headers`, a string `body` and `signal` are used, and through a proxy the
  * Response has just a status, headers and a streamed body (no redirects or url): the
  * hooks' callers read only `ok`, `status`, `json()` and, for telemetry, the
- * Retry-After header.
+ * Retry-After header. `redirect` reaches only a direct call: through a proxy a
+ * 3xx always comes back as it is.
  * @param {string} url
- * @param {{ method?: string, headers?: Record<string, string>, body?: string, signal?: AbortSignal }} [init]
+ * @param {{ method?: string, headers?: Record<string, string>, body?: string, redirect?: RequestRedirect, signal?: AbortSignal }} [init]
  * @returns {Promise<Response>}
  */
 export async function proxyFetch(url, init = {}) {

@@ -7,8 +7,10 @@
 // ceiling, not a hardcode of CLI support.
 //
 // `twine` is intentionally excluded from the pypi family (publish-only; not
-// part of zero-touch install routing). `poetry` is omitted (not
-// first-class in Fly Desktop / product support). `yarn` is listed but the
+// part of zero-touch install routing). `poetry` is omitted: `jf setup poetry`
+// stores credentials only and cannot redirect installs without a source in the
+// project's `pyproject.toml`, so the policy guides it per project instead
+// (poetry-project.mjs, the `## Poetry` section). `yarn` is listed but the
 // worker runs `jf setup yarn` for Yarn Classic only (see yarn-flavor.mjs). Gradle is its own Artifactory
 // package type — not folded under maven.
 
