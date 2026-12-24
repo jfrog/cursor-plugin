@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-import { undeclaredMcpVariables } from "./mcp-variables.mjs";
+import { mcpVariableErrors } from "./mcp-variables.mjs";
 
 const repoRoot = process.cwd();
 const errors = [];
@@ -358,8 +358,8 @@ async function main() {
     const mcpPath = path.join(pluginDir, "mcp.json");
     if (await pathExists(mcpPath)) {
       const mcp = await readJsonFile(mcpPath, `${entry.name} mcp.json`);
-      for (const name of mcp ? undeclaredMcpVariables(mcp, pluginManifest) : []) {
-        addError(`${entry.name}: mcp.json uses "\${${name}}" but plugin.json does not declare it under "variables".`);
+      for (const error of mcp ? mcpVariableErrors(mcp, pluginManifest) : []) {
+        addError(`${entry.name}: ${error}`);
       }
     } else {
       addWarning(`${entry.name}: no mcp.json file found (only needed when using MCP servers).`);
