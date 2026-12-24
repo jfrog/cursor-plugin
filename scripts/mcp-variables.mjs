@@ -5,7 +5,7 @@
 const BUILT_IN = new Set(["CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "workspaceFolder", "workspaceFolderBasename", "userHome", "pathSeparator"]);
 
 // Cursor requires the manifest to declare every ${VAR} from mcp.json under "variables", so that
-// a team can enter its value: https://docs.grok.com/build/agents-window/reference/plugins#variables
+// a team can enter its value: https://cursor.com/docs/reference/plugins#variables
 // Our other plugins write variables as ${env:VAR} or <VAR>, which a team cannot fill in here, so
 // anything left in a url that looks like a variable is an error too.
 export function mcpVariableErrors(mcp, manifest) {

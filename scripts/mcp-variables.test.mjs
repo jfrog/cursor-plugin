@@ -3,8 +3,12 @@
 // https://www.apache.org/licenses/LICENSE-2.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { mcpVariableErrors } from "./mcp-variables.mjs";
 
@@ -43,4 +47,16 @@ test("a variable nested in a default is an error", () => {
     ...undeclared("OTHER"),
     `mcp.json server "jfrog": write variables in the url as \${NAME}, found ${url}`,
   ]);
+});
+
+test("the validator fails when the manifest declares no variables", (t) => {
+  const repo = fileURLToPath(new URL("..", import.meta.url));
+  const dir = mkdtempSync(path.join(tmpdir(), "cursor-plugin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of [".cursor-plugin", "plugins"]) cpSync(path.join(repo, name), path.join(dir, name), { recursive: true });
+  const { variables, ...manifest } = read(".cursor-plugin/plugin.json");
+  writeFileSync(path.join(dir, "plugins/jfrog/.cursor-plugin/plugin.json"), JSON.stringify(manifest));
+
+  const { status, stderr } = spawnSync(process.execPath, [path.join(repo, "scripts/validate-template.mjs")], { cwd: dir, encoding: "utf8" });
+  assert.deepEqual({ status, stderr }, { status: 1, stderr: `Validation failed:\n- jfrog: ${undeclared("JFROG_PLATFORM_URL")[0]}\n` });
 });
