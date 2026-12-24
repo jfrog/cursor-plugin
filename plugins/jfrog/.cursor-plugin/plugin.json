@@ -25,5 +25,16 @@
     "curation"
   ],
   "logo": "assets/logo.svg",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "JFROG_PLATFORM_URL": {
+        "type": "string",
+        "title": "JFrog Platform host",
+        "description": "Your JFrog host without https://, for example mycompany.jfrog.io"
+      }
+    },
+    "required": ["JFROG_PLATFORM_URL"]
+  },
   "hooks": "hooks/hooks.json"
 }

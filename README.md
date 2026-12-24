@@ -80,8 +80,10 @@ placeholder resolution only. Setting it does not repair a failed `/jfrog-init`.
 
 | Variable | Description |
 | --- | --- |
-| `JFROG_PLATFORM_URL` | Your JFrog platform URL, e.g. `mycompany.jfrog.io` |
+| `JFROG_PLATFORM_URL` | Your JFrog host without `https://`, e.g. `mycompany.jfrog.io` |
 | `JFROG_ACCESS_TOKEN` | Your JFrog access token |
+
+**Teams and cloud agents:** cloud agents do not read variables from your computer. A team admin sets the host once for everyone who installs the plugin from the team marketplace: open **Dashboard → Plugins & MCPs**, open the JFrog plugin, choose **… → Configure variables**, and enter `JFROG_PLATFORM_URL`. Each member still signs in with their own JFrog account.
 
 ### 2. Configure the JFrog CLI
 

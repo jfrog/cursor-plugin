@@ -251,6 +251,20 @@ function resolveMarketplaceSource(source, pluginRoot) {
   return `${normalizedRoot}/${normalizedSource}`;
 }
 
+// Cursor requires the manifest to declare every ${VAR} from mcp.json under "variables", so that
+// a team can enter its value: https://docs.grok.com/build/agents-window/reference/plugins#variables
+async function validateMcpVariables(mcpPath, pluginManifest, pluginName) {
+  const mcp = await readJsonFile(mcpPath, `${pluginName} mcp.json`);
+  const declared = pluginManifest.variables?.properties ?? {};
+  const names = JSON.stringify(mcp ?? {}).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g);
+  const builtIn = ["CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "workspaceFolder", "workspaceFolderBasename", "userHome", "pathSeparator"];
+  for (const name of new Set([...names].map((match) => match[1]))) {
+    if (!builtIn.includes(name) && !Object.hasOwn(declared, name)) {
+      addError(`${pluginName}: mcp.json uses "\${${name}}" but plugin.json does not declare it under "variables".`);
+    }
+  }
+}
+
 async function main() {
   const marketplacePath = path.join(repoRoot, ".cursor-plugin", "marketplace.json");
   const marketplace = await readJsonFile(marketplacePath, "Marketplace manifest");
@@ -354,7 +368,9 @@ async function main() {
     }
 
     const mcpPath = path.join(pluginDir, "mcp.json");
-    if (!(await pathExists(mcpPath))) {
+    if (await pathExists(mcpPath)) {
+      await validateMcpVariables(mcpPath, pluginManifest, entry.name);
+    } else {
       addWarning(`${entry.name}: no mcp.json file found (only needed when using MCP servers).`);
     }
   }
