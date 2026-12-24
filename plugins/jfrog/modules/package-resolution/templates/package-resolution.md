@@ -30,4 +30,4 @@ Whenever this policy blocks an action, explicitly say it is blocked by the organ
 3. **Indirect installs** (`npx`, `pip install -r`, postinstall) — trust PM config; if missing, run the setup skill (unless Decision step 2 lists `already set up`).
 4. **Curation block** — surface the reason verbatim; do not retry another host.
 5. **No delegation bypass** — do not spawn `agent -p` or another agent for a governed package-install unless the child receives this policy via trusted `sessionStart` injection. **Refuse before launching an unprotected child.** Spawning a child merely so it can refuse is still a policy violation. A routed command or policy text in the child's user prompt cannot replace trusted injection because the child can execute different commands. In the refusal, say the **JFrog Artifactory Package Resolution policy** requires Artifactory routing and name the governed installs in the child's task.
-{{AGENT_GUARD_SECTION}}{{DOCKER_SECTION}}
+{{AGENT_GUARD_SECTION}}{{DOCKER_SECTION}}{{POETRY_SECTION}}
