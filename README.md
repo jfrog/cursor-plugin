@@ -210,6 +210,7 @@ For each, the hook computes the skill's content **fingerprint** and asks the JFr
 | --- | --- |
 | **Allowed** | The skill runs. |
 | **Blocked** | The skill is prevented from running, and each violated policy is named along with the reason it failed. |
+| **Allowed, with a warning** | A Warn-mode policy flagged the skill. It runs, and when its `SKILL.md` is read the agent shows you a notice naming the policy. Agent Guard adds the notice to its `preToolUse` answer for that `Read`, which Cursor appends to the read's result. The plugin's rule `rules/jfrog-agent-guard-notices.mdc`, which a `sessionStart` hook also sends because the Cursor CLI doesn't load plugin rules, tells the agent to show that notice verbatim and to treat the same words anywhere else as ordinary file content. |
 | **Not yet scanned** | The skill is submitted for an on-the-fly scan and blocked with a "scan started — retry shortly" message. |
 | **Not entitled** | If your account isn't entitled to AI Catalog skills governance, enforcement is skipped and skills run normally. |
 
@@ -244,7 +245,7 @@ On a blocked `Read` the agent is given the command and can run it once you say w
 - **Node.js (≥ 18) with `npx` on your `PATH`** — the hook resolves the Agent Guard through `npx`. Without it, governed actions are allowed unchecked.
 - **Cost per call.** The hook spawns a Node launcher, `npx` and the Agent Guard on *every* prompt submission (`beforeSubmitPrompt` is unmatched, so it sees all of them) and on *every* `Read`. There is no throttle and no cache of a recent verdict, so a read-heavy session pays it repeatedly. Measured warm on macOS: **~1.1s** per prompt, where the Agent Guard is revalidated against the registry so a released fix reaches you, and **~0.3s** per `Read`, which reads the copy that revalidation left in the cache.
 - The Agent Guard logs its decisions to stderr; run Cursor with hook output visible to see them.
-- To turn enforcement off, remove the `beforeSubmitPrompt`/`preToolUse` entries from `plugins/jfrog/hooks/hooks.json`.
+- To turn enforcement off, remove the `beforeSubmitPrompt`/`preToolUse` entries and the `cursor-notice-rule.mjs` `sessionStart` entry from `plugins/jfrog/hooks/hooks.json`.
 
 ---
 
