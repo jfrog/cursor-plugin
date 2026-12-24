@@ -128,6 +128,10 @@ send them.
 `"telemetry": { "enabled": false }` in `~/.jfrog/agents-conf.json`. With telemetry off, no
 install or usage event is sent and no background process starts.
 
+**The MCP request header isn't telemetry.** When the plugin calls the JFrog MCP server, it adds
+`X-Agent-Plugin: cursor` to name this coding agent. The header carries no prompts, code, file
+paths, usernames or tokens, and the switches above don't remove it.
+
 Full details: [Plugin telemetry](docs/plugin-telemetry.md).
 
 ---
