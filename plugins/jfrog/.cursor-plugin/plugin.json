@@ -4,7 +4,7 @@
   "version": "0.7.14",
   "description": "Manage artifacts, check packages for security risks, and install dependencies through your own JFrog Artifactory",
   "author": {
-    "name": "JFrog",
+    "name": "JFrog Ltd.",
     "email": "devrel@jfrog.com"
   },
   "homepage": "https://jfrog.com",
