@@ -600,8 +600,8 @@ The status file records what APR did. It doesn't re-check your package-manager c
 ## Related documentation
 
 - [JFrog Plugins overview](https://docs.jfrog.com/ai-ml/docs/jfrog-plugins)
-- [Install JFrog Plugin for Cursor](https://docs.jfrog.com/ai-ml/docs/install-jfrog-plugin-for-cursor)
-- [Install JFrog Plugin for Claude Code](https://docs.jfrog.com/ai-ml/docs/install-jfrog-plugin-for-claude-code)
-- [Install JFrog Plugin for VS Code](https://docs.jfrog.com/ai-ml/docs/install-jfrog-plugin-for-vs-code)
+- [Install JFrog Plugin for Cursor](https://docs.jfrog.com/ai-ml/docs/cursor)
+- [Install JFrog Plugin for Claude Code](https://docs.jfrog.com/ai-ml/docs/claude-code)
+- [Install JFrog Plugin for VS Code](https://docs.jfrog.com/ai-ml/docs/vs-code)
 - [Install JFrog Plugin for Codex](https://github.com/jfrog/codex-plugin#installation)
 - [Use the MCP Registry with Agent Guard](https://docs.jfrog.com/ai-ml/docs/configure-coding-agents)
