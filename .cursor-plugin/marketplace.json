@@ -1,19 +1,19 @@
 {
   "name": "jfrog-cursor-plugins",
   "owner": {
-    "name": "JFrog",
+    "name": "JFrog Ltd.",
     "email": "devrel@jfrog.com"
   },
   "metadata": {
     "description": "JFrog Platform plugins for Cursor",
-    "version": "0.7.14",
+    "version": "0.7.15",
     "pluginRoot": "plugins"
   },
   "plugins": [
     {
       "name": "jfrog",
       "source": "jfrog",
-      "description": "JFrog Platform integration with MCP, security skills, and supply-chain best practices"
+      "description": "Manage artifacts, check packages for security risks, and install dependencies through your own JFrog Artifactory"
     }
   ]
 }

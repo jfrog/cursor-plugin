@@ -8,6 +8,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
+import { mcpVariableErrors } from "./mcp-variables.mjs";
+
 const repoRoot = process.cwd();
 const errors = [];
 const warnings = [];
@@ -354,23 +356,26 @@ async function main() {
     }
 
     const mcpPath = path.join(pluginDir, "mcp.json");
-    if (!(await pathExists(mcpPath))) {
-      if (entry.name === "jfrog") {
-        addError(`${entry.name}: mcp.json is missing; it ships the jfrog MCP server.`);
-      } else {
-        addWarning(`${entry.name}: no mcp.json file found (only needed when using MCP servers).`);
+    if (await pathExists(mcpPath)) {
+      const mcp = await readJsonFile(mcpPath, `${entry.name} mcp.json`);
+      for (const error of mcp ? mcpVariableErrors(mcp, pluginManifest) : []) {
+        addError(`${entry.name}: ${error}`);
+      }
+      if (mcp && entry.name === "jfrog") {
+        // The jfrog MCP server marks its calls with one fixed header, so the JFrog MCP server can
+        // tell them from hand-added entries. Never change the value: Wingman would count it as
+        // "other", and harnesses that key the sign-in on headers would ask users to sign in again.
+        const value = mcp.mcpServers?.jfrog?.headers?.["X-Agent-Plugin"];
+        if (value !== "cursor") {
+          addError(
+            `${entry.name}: mcp.json must have a jfrog server that sends the header "X-Agent-Plugin: cursor" (found ${JSON.stringify(value)}).`
+          );
+        }
       }
     } else if (entry.name === "jfrog") {
-      // The jfrog MCP server marks its calls with one fixed header, so the JFrog MCP server can
-      // tell them from hand-added entries. Never change the value: Wingman would count it as
-      // "other", and harnesses that key the sign-in on headers would ask users to sign in again.
-      const mcp = await readJsonFile(mcpPath, `${entry.name} mcp.json`);
-      const value = mcp?.mcpServers?.jfrog?.headers?.["X-Agent-Plugin"];
-      if (mcp && value !== "cursor") {
-        addError(
-          `${entry.name}: mcp.json must have a jfrog server that sends the header "X-Agent-Plugin: cursor" (found ${JSON.stringify(value)}).`
-        );
-      }
+      addError(`${entry.name}: mcp.json is missing; it ships the jfrog MCP server.`);
+    } else {
+      addWarning(`${entry.name}: no mcp.json file found (only needed when using MCP servers).`);
     }
   }
 

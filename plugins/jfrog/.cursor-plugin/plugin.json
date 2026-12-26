@@ -1,12 +1,14 @@
 {
   "name": "jfrog",
   "displayName": "JFrog Platform",
-  "version": "0.7.14",
-  "description": "JFrog Platform integration with MCP, security skills, Agent Package Resolution, supply-chain best practices, and JFrog Agent Guard governance for adding, removing, and listing MCP servers.",
+  "version": "0.7.15",
+  "description": "Manage artifacts, check packages for security risks, and install dependencies through your own JFrog Artifactory",
   "author": {
-    "name": "JFrog",
+    "name": "JFrog Ltd.",
     "email": "devrel@jfrog.com"
   },
+  "homepage": "https://jfrog.com",
+  "repository": "https://github.com/jfrog/cursor-plugin",
   "license": "Apache-2.0",
   "keywords": [
     "jfrog",
@@ -19,8 +21,20 @@
     "supply-chain",
     "devops",
     "artifacts",
-    "ai-catalog"
+    "ai-catalog",
+    "curation"
   ],
   "logo": "assets/logo.svg",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "JFROG_PLATFORM_URL": {
+        "type": "string",
+        "title": "JFrog Platform host",
+        "description": "Your JFrog host without https://, for example mycompany.jfrog.io"
+      }
+    },
+    "required": ["JFROG_PLATFORM_URL"]
+  },
   "hooks": "hooks/hooks.json"
 }
