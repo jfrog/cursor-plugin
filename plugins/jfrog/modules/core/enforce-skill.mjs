@@ -19,12 +19,26 @@
 // (%, ", CR/LF) rather than mangle it, except the optional server id, which it
 // empties, and the project, which it leaves out.
 //
-// Every other outcome (bad argv, spawn failure, signal, any other exit code)
-// fails open in the shape the client reads as "allow", see FAIL_OPEN. Agent
+// A client with an entry in CLIENT_EXTRA_ARGS adds arguments for Agent Guard
+// from the hook payload. Claude Code's strategy finds the folders Claude was
+// started with (`claude --add-dir <dir>`) on a skill event and builds one
+// `["--add-dir", <abs>]` argument group per folder; the launcher appends the
+// groups, see enforce-skill-claude.mjs. Such a client's
+// payload is buffered, within MAX_PAYLOAD_BYTES and PAYLOAD_READ_TIMEOUT_MS,
+// and written to Agent Guard unchanged, byte for byte. When either bound is
+// hit the lookup is skipped and Agent Guard gets the bytes read so far and then
+// the rest of stdin, so it applies its own limits and verdict. Clients with no
+// entry have stdin piped straight through.
+//
+// A stdin read error is the one failure that blocks: exit 2 with no stdout and a
+// stderr line naming the cause, for every client, see failClosedMessage. Every
+// other outcome (bad argv, spawn failure, signal, any other exit code) fails
+// open in the shape the client reads as "allow", see FAIL_OPEN. Agent
 // Guard's own stderr always reaches the client; the launcher adds a line naming
 // the cause except where the client would show it to the user, see FAIL_OPEN.
-// Each fail-open is also logged to agent-hooks.log; an allow or block is not,
-// since PreToolUse fires on every Read.
+// Each fail-open and the stdin-error block is also logged to agent-hooks.log;
+// an allow or Agent Guard's own block is not, since PreToolUse fires on every
+// Read.
 //
 // The Agent Guard version is GOVERNANCE_AGENT_GUARD_VERSION, fixed in the
 // plugin: JFROG_AGENT_GUARD_VERSION and JFROG_AGENT_GUARD_BIN are ignored.
@@ -36,6 +50,7 @@ import path from "node:path";
 import process from "node:process";
 
 import { isMainEntry } from "./entry.mjs";
+import { claudeCodeExtraArgs } from "./enforce-skill-claude.mjs";
 import { resolveAiGovernanceConfig } from "./jfrog-ai-governance-config.mjs";
 import { createLogger } from "./logger.mjs";
 import { GOVERNANCE_AGENT_GUARD_SPEC } from "./agent-guard-version.mjs";
@@ -46,9 +61,19 @@ const log = createLogger("enforce-skill");
 export const DEADLINE_SLACK_SEC = 25;
 export const NPM_FETCH_RETRIES = "0";
 export const NPM_FETCH_TIMEOUT_MS = "10000";
+// The size Agent Guard allows a hook payload (maxHookPayloadBytes in
+// commands/enforce_skill.go).
+export const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+// The most time, in total from the start of the read, the launcher spends
+// buffering the payload before leaving the read to Agent Guard. A client writes
+// the event at once, so a payload not complete by then is stalled; the wait
+// comes out of the DEADLINE_SLACK_SEC Agent Guard has, so it is kept well under
+// it.
+export const PAYLOAD_READ_TIMEOUT_MS = 5000;
 
 /**
- * How each client reads a launcher that could not get a verdict. Exit 2 is the
+ * How each client reads a launcher that could not get a verdict, except a stdin
+ * read error, which blocks (see failClosedMessage). Exit 2 is the
  * only deliberate block everywhere. Claude Code treats any other non-zero exit
  * as a non-blocking error and shows its stderr, so it keeps exit 1. VS Code's
  * PreToolUse denies on any other non-zero exit, and Cursor reads its answer
@@ -75,7 +100,30 @@ export const FAIL_OPEN_UNKNOWN_CLIENT = Object.freeze({
   notice: true,
 });
 
+// Longest command line the cmd.exe fallback builds (cmd.exe allows 8191).
+// npx.cmd forwards it with `"%NODE_EXE%" "%NPX_CLI_JS%" %*`, which swaps the
+// 7-character `npx.cmd` for two quoted paths: about 590 characters of room covers
+// two MAX_PATH (260) paths and their quotes.
+const CMD_LINE_CAP = 7600;
+
 export const CLIENTS = Object.freeze(Object.keys(FAIL_OPEN));
+
+/**
+ * Per client, the strategy that returns the extra argument groups for Agent
+ * Guard from the parsed hook payload (each group is a flag followed by its
+ * values, e.g. `["--add-dir", "/abs"]`), or null when the client adds none (its
+ * stdin is then piped straight through). The strategy gets the payload and one
+ * context object: `env`, `platform` and `onFailure` from the launcher, plus the
+ * caller's `strategyOptions`, which the launcher does not read. Same keys as
+ * CLIENTS.
+ *
+ * @type {Readonly<Record<string, ((payload: unknown, ctx?: object) => string[][]) | null>>}
+ */
+export const CLIENT_EXTRA_ARGS = Object.freeze({
+  "claude-code": claudeCodeExtraArgs,
+  cursor: null,
+  vscode: null,
+});
 
 /**
  * The stderr line for a fail-open, worded as vscode-plugin's launcher words it.
@@ -85,6 +133,18 @@ export const CLIENTS = Object.freeze(Object.keys(FAIL_OPEN));
  */
 export function failOpenMessage(cause) {
   return `[jfrog-agent-guard] skill governance did not run (${cause}); this skill was not governed.\n`;
+}
+
+/**
+ * The stderr line for a stdin read error, which blocks (exit 2, no stdout) for
+ * every client. Claude Code shows exit-2 stderr to the model as the block
+ * reason, VS Code and Cursor use it as the reason. The cause carries no payload.
+ *
+ * @param {string} cause
+ * @returns {string}
+ */
+export function failClosedMessage(cause) {
+  return `[jfrog-agent-guard] skill governance did not run (${cause}); this action was blocked.\n`;
 }
 
 /**
@@ -146,6 +206,9 @@ export function bundledNpxCli(execPath, exists = existsSync) {
  * Quote one argument for the npx.cmd fallback under `cmd.exe /d /s /c`. That
  * command line has no escape for `%` (`%%` stays literal, `%VAR%` expands) and
  * none for `"` inside quotes, so an argument holding either is refused.
+ * Backslashes right before the closing quote are doubled, because Node reads
+ * `\"` as a literal quote (2n backslashes before a closing quote read as n),
+ * so `C:\` is sent as `"C:\\"`.
  *
  * @param {string} arg
  * @returns {string}
@@ -158,7 +221,9 @@ export function quoteCmdArg(arg) {
       `cmd.exe cannot carry this argument intact: ${JSON.stringify(value)}`,
     );
   }
-  return `"${value}"`;
+  // Node reads `\"` as a literal quote, so backslashes right before the closing
+  // quote are doubled (2n of them read back as n).
+  return `"${value.replace(/\\+$/, "$&$&")}"`;
 }
 
 /**
@@ -181,6 +246,73 @@ export function aiGovernanceTarget(env = process.env) {
 }
 
 /**
+ * Reads the stream until it ends, as long as it stays within `maxBytes` and
+ * `timeoutMs`. When either bound is hit the stream is left paused, with nothing
+ * lost: `head` holds every byte taken from it so far, so the caller can write
+ * `head` and then pipe the rest. A chunk that crosses `maxBytes` is in `head`
+ * whole. A string chunk, as a test stream may give, is taken as UTF-8.
+ *
+ * @param {NodeJS.ReadableStream} stream
+ * @param {{ maxBytes?: number, timeoutMs?: number }} [limits]
+ * @returns {Promise<{ complete: true, body: Buffer } | { complete: false, head: Buffer, bound: "size" | "time" }>}
+ *   rejects when the stream errors
+ */
+export function readBounded(
+  stream,
+  { maxBytes = MAX_PAYLOAD_BYTES, timeoutMs = PAYLOAD_READ_TIMEOUT_MS } = {},
+) {
+  return new Promise((resolve, reject) => {
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let size = 0;
+    const timer = setTimeout(
+      () => stop({ complete: false, bound: "time" }),
+      timeoutMs,
+    );
+    const detach = () => {
+      clearTimeout(timer);
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("error", onError);
+      stream.pause();
+    };
+    /** @param {{ complete: boolean, bound?: "size" | "time" }} outcome */
+    const stop = (outcome) => {
+      detach();
+      const bytes = Buffer.concat(chunks);
+      resolve(
+        outcome.complete
+          ? { complete: true, body: bytes }
+          : { complete: false, head: bytes, bound: outcome.bound },
+      );
+    };
+    const onData = (/** @type {Buffer | string} */ chunk) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      chunks.push(buf);
+      size += buf.length;
+      if (size > maxBytes) stop({ complete: false, bound: "size" });
+    };
+    const onEnd = () => stop({ complete: true });
+    const onError = (/** @type {Error} */ err) => {
+      detach();
+      reject(err);
+    };
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onError);
+  });
+}
+
+/** @param {Buffer} body @returns {unknown} the parsed JSON, or undefined */
+function parseJson(body) {
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Spawn plan for `npx --enforce-skill`. POSIX runs npx with no shell. Windows
  * runs npx-cli.js with node, falling back to npx.cmd under cmd.exe (not
  * ComSpec, which may be PowerShell) only when npm is not beside node.exe.
@@ -189,13 +321,18 @@ export function aiGovernanceTarget(env = process.env) {
  * no project or the server id is sent empty. The cmd.exe fallback sends an
  * empty id when cmd.exe cannot carry the real one, so the flag is never absent
  * and the id is never worth failing open over. It leaves out a project it
- * cannot carry.
+ * cannot carry. The client's extra argument groups (`extraArgs`, e.g.
+ * `--add-dir <abs>`) come last. A group whose values (all but its first
+ * element) are empty or start with `-` is not sent, so a group never injects a
+ * flag. The cmd.exe fallback drops a group it cannot carry, and stops adding
+ * groups once the command line would pass CMD_LINE_CAP.
  *
  * @param {{
  *   client: string,
  *   preferOffline?: boolean,
  *   serverId?: string,
  *   project?: string,
+ *   extraArgs?: string[][],
  *   env?: NodeJS.ProcessEnv,
  *   nowSec?: number,
  *   platform?: NodeJS.Platform,
@@ -248,10 +385,20 @@ export function resolveEnforceSpawn(opts) {
     serverId && opts.project && !opts.project.startsWith("--")
       ? ["--project", opts.project]
       : [];
+  const groups = (opts.extraArgs ?? []).filter(
+    (g) =>
+      Array.isArray(g) &&
+      g.length > 0 &&
+      typeof g[0] === "string" &&
+      g
+        .slice(1)
+        .every((v) => typeof v === "string" && v !== "" && !v.startsWith("-")),
+  );
+  const extra = groups.flat();
   if (platform !== "win32") {
     return {
       command: "npx",
-      args: [...args, ...server, ...project],
+      args: [...args, ...server, ...project, ...extra],
       shell: false,
       env: childEnv,
     };
@@ -260,7 +407,7 @@ export function resolveEnforceSpawn(opts) {
   if (cli) {
     return {
       command: execPath,
-      args: [cli, ...args, ...server, ...project],
+      args: [cli, ...args, ...server, ...project, ...extra],
       shell: false,
       env: childEnv,
     };
@@ -280,6 +427,22 @@ export function resolveEnforceSpawn(opts) {
     } catch {
       // cmd.exe cannot carry this project; Agent Guard reads it from setup.json.
     }
+  }
+  // The command line is "npx.cmd" and the arguments joined with spaces.
+  let length = "npx.cmd".length + quoted.reduce((n, a) => n + 1 + a.length, 0);
+  for (const group of groups) {
+    let q;
+    try {
+      q = group.map(quoteCmdArg);
+    } catch {
+      // cmd.exe cannot carry this group; drop it whole.
+      continue;
+    }
+    const added = q.reduce((n, a) => n + 1 + a.length, 0);
+    // cmd.exe fails past 8191 characters, which would fail open: send fewer.
+    if (length + added > CMD_LINE_CAP) break;
+    quoted.push(...q);
+    length += added;
   }
   return {
     command: "npx.cmd",
@@ -301,6 +464,9 @@ export function resolveEnforceSpawn(opts) {
  *   platform?: NodeJS.Platform,
  *   execPath?: string,
  *   exists?: (p: string) => boolean,
+ *   strategyOptions?: object,
+ *   maxPayloadBytes?: number,
+ *   payloadTimeoutMs?: number,
  *   spawnFn?: typeof spawn,
  *   stdin?: NodeJS.ReadableStream,
  *   stdout?: NodeJS.WritableStream,
@@ -337,64 +503,150 @@ export function runEnforceSkill(opts = {}) {
       if (failOpenAnswer.notice) stderr.write(failOpenMessage(cause));
       finish(failOpenAnswer.code, failOpenAnswer.stdout);
     };
+    /** @param {string} cause */
+    const failClosed = (cause) => {
+      if (settled) return;
+      log.warn("skill governance failed closed", { client, cause });
+      stderr.write(failClosedMessage(cause));
+      finish(2, "");
+    };
 
-    /** @type {ReturnType<typeof resolveEnforceSpawn>} */
-    let plan;
+    /** @type {{ client: string, preferOffline: boolean }} */
+    let parsed;
     try {
-      plan = resolveEnforceSpawn({
-        ...parseEnforceArgs(argv),
-        ...aiGovernanceTarget(env),
-        env,
-        nowSec,
-        platform: opts.platform,
-        execPath: opts.execPath,
-        exists: opts.exists,
-      });
+      parsed = parseEnforceArgs(argv);
     } catch (err) {
       failOpen(err instanceof Error ? err.message : String(err));
       return;
     }
+    const strategy = CLIENT_EXTRA_ARGS[parsed.client];
 
-    /** @type {ReturnType<typeof spawn>} */
-    let child;
-    try {
-      child = spawnFn(plan.command, plan.args, {
-        env: plan.env,
-        shell: plan.shell,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "inherit"],
-      });
-    } catch (err) {
-      failOpen(`could not start ${plan.command}: ${err?.message ?? err}`);
-      return;
-    }
-
-    child.on("error", (err) =>
-      failOpen(`could not start ${plan.command}: ${err?.message ?? err}`),
-    );
-    if (!child.stdin || !child.stdout) {
-      child.kill?.();
-      failOpen(`${plan.command} has no stdio pipes`);
-      return;
-    }
-    /** @type {Buffer[]} */
-    const chunks = [];
-    child.stdout.on("data", (chunk) => chunks.push(chunk));
-    // A fast exit (including a policy exit 2) can EPIPE the stdin pipe. That must
-    // not replace the child's status.
-    child.stdin.on("error", () => {});
-    stdin.pipe(child.stdin);
-    child.on("close", (code, signal) => {
-      if (!signal && (code === 0 || code === 2)) {
-        finish(code, Buffer.concat(chunks));
-      } else {
-        failOpen(
-          signal
-            ? `npx was killed by ${signal}`
-            : `npx exited with code ${code}`,
-        );
-      }
+    // The one stdin error path, from before the first read: readBounded drops
+    // its own listener once it hits a bound, and pipe() does not forward a
+    // source error, so without this an error in that gap would be uncaught.
+    // It records the error (launch checks it before spawning) and blocks, for
+    // every client; once Agent Guard runs, it ends that stdin too, and its later
+    // exit does not answer again. Logged with no payload.
+    /** @type {unknown} */
+    let stdinError;
+    /** @type {ReturnType<typeof spawn> | undefined} */
+    let running;
+    stdin.on("error", (err) => {
+      stdinError ??= err ?? new Error("stdin error");
+      running?.stdin?.destroy();
+      failClosed(
+        `could not read the hook payload: ${/** @type {any} */ (stdinError)?.message ?? stdinError}`,
+      );
     });
+
+    /**
+     * @param {{ body?: Buffer, head?: Buffer }} input `body`: the whole payload,
+     *   already read, with the client's extra arguments to find; `head`: the
+     *   bytes read so far, for the rest of stdin to follow with no lookup;
+     *   neither: stdin piped straight through
+     */
+    const launch = ({ body, head }) => {
+      if (stdinError !== undefined) return;
+      /** @type {ReturnType<typeof resolveEnforceSpawn>} */
+      let plan;
+      try {
+        plan = resolveEnforceSpawn({
+          ...parsed,
+          ...aiGovernanceTarget(env),
+          extraArgs:
+            body === undefined || strategy == null
+              ? []
+              : strategy(parseJson(body), {
+                  ...opts.strategyOptions,
+                  env,
+                  platform: opts.platform,
+                  // No folder paths: only that the lookup failed.
+                  onFailure: (err) =>
+                    log.warn("extra-args lookup failed", {
+                      client,
+                      cause: err instanceof Error ? err.name : "error",
+                    }),
+                }),
+          env,
+          nowSec,
+          platform: opts.platform,
+          execPath: opts.execPath,
+          exists: opts.exists,
+        });
+      } catch (err) {
+        failOpen(err instanceof Error ? err.message : String(err));
+        return;
+      }
+
+      /** @type {ReturnType<typeof spawn>} */
+      let child;
+      try {
+        child = spawnFn(plan.command, plan.args, {
+          env: plan.env,
+          shell: plan.shell,
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "inherit"],
+        });
+      } catch (err) {
+        failOpen(`could not start ${plan.command}: ${err?.message ?? err}`);
+        return;
+      }
+      running = child;
+
+      child.on("error", (err) =>
+        failOpen(`could not start ${plan.command}: ${err?.message ?? err}`),
+      );
+      if (!child.stdin || !child.stdout) {
+        child.kill?.();
+        failOpen(`${plan.command} has no stdio pipes`);
+        return;
+      }
+      /** @type {Buffer[]} */
+      const chunks = [];
+      child.stdout.on("data", (chunk) => chunks.push(chunk));
+      // A fast exit (including a policy exit 2) can EPIPE the stdin pipe. That must
+      // not replace the child's status.
+      child.stdin.on("error", () => {});
+      if (body !== undefined) child.stdin.end(body);
+      else {
+        if (head !== undefined) child.stdin.write(head);
+        stdin.pipe(child.stdin);
+      }
+      child.on("close", (code, signal) => {
+        if (!signal && (code === 0 || code === 2)) {
+          finish(code, Buffer.concat(chunks));
+        } else {
+          failOpen(
+            signal
+              ? `npx was killed by ${signal}`
+              : `npx exited with code ${code}`,
+          );
+        }
+      });
+    };
+
+    // Only a client with an extra-args strategy needs the payload read first.
+    if (strategy == null) {
+      launch({});
+      return;
+    }
+    readBounded(stdin, {
+      maxBytes: opts.maxPayloadBytes,
+      timeoutMs: opts.payloadTimeoutMs,
+    }).then(
+      (read) => {
+        if (!read.complete) {
+          // Only which bound was hit: no payload bytes, no paths.
+          log.warn("hook payload read bound hit; extra-args lookup skipped", {
+            client,
+            bound: read.bound,
+          });
+        }
+        launch(read.complete ? { body: read.body } : { head: read.head });
+      },
+      (err) =>
+        failClosed(`could not read the hook payload: ${err?.message ?? err}`),
+    );
   });
 }
 

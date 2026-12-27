@@ -12,7 +12,7 @@
 // agent-guard on stdin and is never logged; only its key names are.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -232,8 +232,12 @@ export function claudeVersion(
   }
 }
 
-// Splits a Windows command line by the CommandLineToArgvW rules.
-export function splitWindowsCommandLine(line) {
+// Splits a Windows command line by the CommandLineToArgvW rules. Arguments
+// end at whitespace outside quotes: by default any JS whitespace, with
+// `spaceTabOnly` only a space or a tab, the separators the Windows C runtime
+// documents (a rule from its documentation, not measured here), so a no-break
+// space inside a folder name stays in it.
+export function splitWindowsCommandLine(line, { spaceTabOnly = false } = {}) {
   const args = [];
   let cur = "";
   let inQuotes = false;
@@ -260,7 +264,10 @@ export function splitWindowsCommandLine(line) {
     } else if (c === '"') {
       inQuotes = !inQuotes;
       hasArg = true;
-    } else if (/\s/.test(c) && !inQuotes) {
+    } else if (
+      (spaceTabOnly ? c === " " || c === "\t" : /\s/.test(c)) &&
+      !inQuotes
+    ) {
       if (hasArg) args.push(cur);
       cur = "";
       hasArg = false;
@@ -273,41 +280,59 @@ export function splitWindowsCommandLine(line) {
   return args;
 }
 
-// The hook's ancestors, nearest first: [{ pid, argv, exe? }]. argv is exact on
-// Linux and Windows; on macOS ps joins it with spaces, so it's rebuilt by
-// psArgv. exe, the executable's full path, is known on Windows only.
-export function listAncestors({
+// The hook's ancestors, nearest first, one at a time as they are read:
+// { pid, argv, exact, exe? }. argv is exact on Linux and Windows (exact: true);
+// on macOS ps joins it with spaces, so it's rebuilt by psArgv (exact: false).
+// exe, the executable's full path, is known on Windows only. A caller that
+// stops pulling stops the reads on Linux and macOS. Windows reads its chain (up
+// to MAX_ANCESTORS) in one PowerShell command, on the first pull, so stopping
+// early saves no reads there. `utf8` (Windows only) asks PowerShell for UTF-8
+// output without a BOM, reads it as UTF-8 and splits the command line on space
+// and tab only; the skill lookup sets it, and Local Shadow's listAncestors
+// leaves it off.
+export function* walkAncestors({
   pid = process.ppid,
   platform = process.platform,
   env = process.env,
   execFn = execFileSync,
   readFileFn = readFileSync,
+  utf8 = false,
 } = {}) {
-  if (platform === "linux") return linuxAncestors(pid, readFileFn);
-  if (platform === "win32") return windowsAncestors(pid, env, execFn);
-  return psAncestors(pid, execFn);
+  if (platform === "linux") yield* linuxAncestors(pid, readFileFn);
+  else if (platform === "win32")
+    yield* windowsAncestors(pid, env, execFn, utf8);
+  else yield* psAncestors(pid, execFn);
 }
 
-function linuxAncestors(pid, readFileFn) {
-  const out = [];
+// Every ancestor as an array: walkAncestors, read to the end.
+export function listAncestors(opts = {}) {
+  return [...walkAncestors(opts)];
+}
+
+function* linuxAncestors(pid, readFileFn) {
   for (let i = 0; i < MAX_ANCESTORS && pid > 1; i++) {
+    let argv;
     try {
-      const argv = readFileFn(`/proc/${pid}/cmdline`, "utf8")
+      argv = readFileFn(`/proc/${pid}/cmdline`, "utf8")
         .split("\0")
         .filter((a, idx, all) => idx < all.length - 1 || a !== "");
-      out.push({ pid, argv });
+    } catch {
+      return;
+    }
+    yield { pid, argv, exact: true };
+    // Read only once the caller asks for the next ancestor.
+    try {
       const status = readFileFn(`/proc/${pid}/status`, "utf8");
       pid = Number(/^PPid:\s*(\d+)/m.exec(status)?.[1] ?? 0);
     } catch {
-      break;
+      return;
     }
   }
-  return out;
 }
 
 // ps for each ancestor only, so no other process's command line is read: its
 // parent and program (comm), then its command line (args).
-function psAncestors(pid, execFn) {
+function* psAncestors(pid, execFn) {
   function ps(fields) {
     return execFn("ps", ["-o", fields, "-p", String(pid)], {
       encoding: "utf8",
@@ -315,21 +340,19 @@ function psAncestors(pid, execFn) {
       stdio: ["ignore", "pipe", "ignore"],
     });
   }
-  const ancestors = [];
   for (let i = 0; i < MAX_ANCESTORS && pid > 1; i++) {
     let head, args;
     try {
       head = ps("ppid=,comm=");
       args = ps("args=");
     } catch {
-      break;
+      return;
     }
     const m = /^\s*(\d+)\s+(.*?)\s*$/s.exec(head);
-    if (!m) break;
-    ancestors.push({ pid, argv: psArgv(m[2], args.trim()) });
+    if (!m) return;
+    yield { pid, argv: psArgv(m[2], args.trim()), exact: false };
     pid = Number(m[1]);
   }
-  return ancestors;
 }
 
 const CLI_END = /[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.m?js(?=\s|$)/;
@@ -386,8 +409,13 @@ function powershellPath(env) {
   );
 }
 
-function windowsAncestors(pid, env, execFn) {
+function windowsAncestors(pid, env, execFn, utf8) {
   const script = [
+    ...(utf8
+      ? [
+          "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false;",
+        ]
+      : []),
     `$p = ${Number(pid)}`,
     "$out = @()",
     `for ($i = 0; $i -lt ${MAX_ANCESTORS}; $i++) {`,
@@ -408,9 +436,12 @@ function windowsAncestors(pid, env, execFn) {
       windowsHide: true,
     },
   );
-  return (JSON.parse(json) ?? []).map(({ pid: p, cmd, exe }) => ({
+  // The UTF-8 skill lookup drops one leading BOM, if PowerShell writes one.
+  const listing = utf8 ? String(json).replace(/^\uFEFF/, "") : json;
+  return (JSON.parse(listing) ?? []).map(({ pid: p, cmd, exe }) => ({
     pid: p,
-    argv: splitWindowsCommandLine(cmd ?? ""),
+    argv: splitWindowsCommandLine(cmd ?? "", { spaceTabOnly: utf8 }),
+    exact: true,
     ...(text(exe) && { exe }),
   }));
 }
@@ -418,17 +449,28 @@ function windowsAncestors(pid, env, execFn) {
 // The running Claude among the ancestors, or null: its pid, its own arguments
 // (after the program, or after cli.js for an npm install run by node), and
 // what its version is read from: program (its executable, or argv[0]) or
-// script (cli.js).
+// script (cli.js), and exact, the ancestor's flag as the walk set it. The
+// ancestors may be any iterable: it stops pulling at the first Claude.
 export function findClaude(ancestors) {
-  for (const { pid, argv, exe } of ancestors) {
+  for (const { pid, argv, exe, exact } of ancestors) {
     if (!argv.length) continue;
     if (isClaudeProgram(argv[0]))
-      return { pid, program: exe ?? argv[0], args: argv.slice(1) };
+      return {
+        pid,
+        program: exe ?? argv[0],
+        args: argv.slice(1),
+        ...(exact !== undefined && { exact }),
+      };
     const script = argv.findIndex((a) =>
       /[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.(js|mjs)$/.test(a),
     );
     if (script >= 0)
-      return { pid, script: argv[script], args: argv.slice(script + 1) };
+      return {
+        pid,
+        script: argv[script],
+        args: argv.slice(script + 1),
+        ...(exact !== undefined && { exact }),
+      };
   }
   return null;
 }
@@ -515,13 +557,74 @@ function configText(value, cwd, readFileFn) {
   }
 }
 
+// The longest run of consecutive fragments, joined with single spaces and
+// resolved against cwd, that is an existing directory, for each position left
+// to right: an --add-dir value that macOS ps split on its spaces, put back. A
+// fragment that starts no such run is dropped. With `anchored`, only the run
+// that starts at the first fragment is looked for (an --add-dir=<value> flag:
+// the words after it are not folders of their own).
+const MAX_DIR_RUN = 16;
+
+function rebuildDirs(fragments, cwd, statFn, anchored = false) {
+  const isDir = (value) => {
+    try {
+      return statFn(path.resolve(cwd ?? "", value)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const dirs = [];
+  for (let i = 0; i < fragments.length; ) {
+    let found = 0;
+    const longest = Math.min(fragments.length - i, MAX_DIR_RUN);
+    for (let n = longest; n >= 1 && !found; n--) {
+      if (isDir(fragments.slice(i, i + n).join(" "))) found = n;
+    }
+    if (found) dirs.push(fragments.slice(i, i + found).join(" "));
+    if (anchored) break;
+    i += found || 1;
+  }
+  return dirs;
+}
+
+// A word that can be part of a flag's value: anything but another flag. A lone
+// "-" counts as a value (Commander does), so "X - Copy" folders stay whole.
+// Known limitation: on macOS a folder name with a word that starts with "-"
+// other than a lone "-" (`/work/demo -archive`) is cut before that word: ps
+// prints the words joined, so it reads as the next flag.
+const isValueWord = (word) => word === "-" || !word.startsWith("-");
+
 // Parses Claude's arguments into Launch keys. Unknown flags and positional
-// arguments (the prompt) are skipped.
-export function launchFromArgs(args, { cwd, readFileFn = readFileSync } = {}) {
+// arguments (the prompt) are skipped. `exact` says how the arguments were read:
+// true when each one is exactly one argv entry (Linux, Windows), so values are
+// never joined back; false when ps joined them with spaces (macOS), so each
+// word stays separate (another flag's value never takes the words after it) and
+// only the --add-dir values are rebuilt from the existing directories they can
+// name (statFn); undefined (not known) does not rebuild, re-joins a
+// parenthesized or JSON value from its words, and any word that starts with
+// "-", a lone "-" too, ends a value. Local Shadow's launch (buildLaunch) leaves
+// it undefined; only the skill lookup passes it. With `exact` known, a "--"
+// ends the flags: what follows is the prompt, as in Commander. Known
+// limitations on macOS: ps joins the prompt with the flags, so a prompt, or
+// another flag's value, that contains `--add-dir <existing folder>` (`claude
+// "use --add-dir /etc"`) adds that folder, and a prompt with a separate `--`
+// word ends the flag read (`claude "a -- b" --add-dir /x` shows as `a -- b
+// --add-dir /x`), so `/x` is not sent.
+export function launchFromArgs(
+  args,
+  { cwd, readFileFn = readFileSync, exact, statFn = statSync } = {},
+) {
   const out = {};
   const raw = {};
+  // ps argv: the words of each --add-dir flag, kept apart so a folder name is
+  // never rebuilt across two flags. `anchored`: the flag was --add-dir=<value>.
+  const addDirGroups = [];
+  // Only a known `exact` reads a lone "-" as a value.
+  const valueWord = (word) =>
+    exact === undefined ? !word.startsWith("-") : isValueWord(word);
   for (let i = 0; i < args.length; ) {
     const arg = args[i];
+    if (exact !== undefined && arg === "--") break;
     const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const name = eq > 0 ? arg.slice(0, eq) : arg;
     const spec = Object.hasOwn(FLAGS, name) ? FLAGS[name] : undefined;
@@ -535,20 +638,36 @@ export function launchFromArgs(args, { cwd, readFileFn = readFileSync } = {}) {
       i++;
       continue;
     }
+    // Only the Local Shadow read (`exact` unknown) joins a value's words by
+    // parentheses. The skill lookup reads only --add-dir, so another flag's
+    // value never takes the words after it: exact argv is not joined, and on
+    // macOS the --add-dir fragments from ps are rebuilt below.
+    const joinsValues = exact === undefined;
     const values = [];
+    let anchored = false;
     if (eq > 0) {
       values.push(arg.slice(eq + 1));
       i++;
+      // ps split the value on its spaces: take the words after it too. After
+      // --opt=value Commander stops collecting values, so any word beyond the
+      // folder is the prompt and never starts a folder of its own.
+      if (exact === false && key === "add_dirs") {
+        anchored = true;
+        while (i < args.length && valueWord(args[i])) values.push(args[i++]);
+      }
     } else {
       i++;
-      while (i < args.length && !args[i].startsWith("-")) {
-        const [value, next] = takeValue(args, i);
+      while (i < args.length && valueWord(args[i])) {
+        const [value, next] = joinsValues
+          ? takeValue(args, i)
+          : [args[i], i + 1];
         values.push(value);
         i = next;
         if (kind === "one") break;
       }
     }
     if (!values.length) continue;
+    if (key === "add_dirs") addDirGroups.push({ values, anchored });
     raw[key] = kind === "one" ? values[0] : [...(raw[key] ?? []), ...values];
   }
 
@@ -561,6 +680,12 @@ export function launchFromArgs(args, { cwd, readFileFn = readFileSync } = {}) {
         .map((v) => configText(v, cwd, readFileFn))
         .filter(Boolean);
       if (texts.length) out.mcp_config_text = texts;
+    } else if (key === "add_dirs" && exact === false) {
+      out[key] = addDirGroups
+        .flatMap(({ values, anchored }) =>
+          rebuildDirs(values, cwd, statFn, anchored),
+        )
+        .map((dir) => path.resolve(cwd ?? "", dir));
     } else if (key === "add_dirs" || key === "plugin_dirs") {
       out[key] = value.map((dir) => path.resolve(cwd ?? "", dir));
     } else if (key === "allowed_tools" || key === "disallowed_tools") {
@@ -598,8 +723,14 @@ export function buildLaunch(
   let claude = null;
   let fromArgs = {};
   try {
+    // The Local Shadow launch reads Claude's arguments without `exact` (see
+    // launchFromArgs); `exact` is for the skill lookup only.
     claude = findClaude(listAncestorsFn({ platform, env }));
-    if (claude) fromArgs = launchFromArgs(claude.args, { cwd, readFileFn });
+    if (claude) {
+      claude = { ...claude };
+      delete claude.exact; // findClaude's result matches an ancestor with no exact flag
+      fromArgs = launchFromArgs(claude.args, { cwd, readFileFn });
+    }
   } catch {
     // no process list: no CLI flags, and no version
   }

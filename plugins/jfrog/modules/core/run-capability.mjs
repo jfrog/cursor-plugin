@@ -79,6 +79,7 @@ export async function runCapability(name, ctx = {}) {
         ...(cap.meta ?? {}),
         bytes: trimmed.length,
         durMs: hookDurMs(ctx),
+        stdinMs: ctx.stdinMs,
       });
     } else {
       log.event("sessionStart no-op", {
@@ -86,6 +87,7 @@ export async function runCapability(name, ctx = {}) {
         mode: cap.mode,
         ...(cap.meta ?? {}),
         durMs: hookDurMs(ctx),
+        stdinMs: ctx.stdinMs,
       });
     }
 

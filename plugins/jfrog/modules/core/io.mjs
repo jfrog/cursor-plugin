@@ -3,7 +3,8 @@
 //
 // Hooks deliver their JSON payload on stdin immediately; in non-hook contexts
 // (CI, npm scripts, terminal smoke tests) nothing arrives, so we bail out after
-// a short idle window rather than hang.
+// a short idle window rather than hang. Session start runs once and can afford a
+// longer one: readSessionStartStdin().
 
 import process from "node:process";
 
@@ -73,6 +74,26 @@ export function readStdin({ idleMs = 50, maxAfterFirstByteMs } = {}) {
     process.stdin.on("data", onData);
     process.stdin.on("end", settle);
     process.stdin.on("error", settle);
+  });
+}
+
+// On a slow machine the payload can take longer than the 50 ms idle window to
+// arrive. A session-start adapter that misses it can't tell which harness ran
+// it, so a Cursor session that also runs Claude's hooks gets the policy twice.
+//
+// These waits add nothing when a client sends its payload and closes stdin.
+// Claude Code, the Cursor CLI, Codex and VS Code do; Devin's docs don't say.
+// Only a client that leaves stdin open pays them: the first when it sends
+// nothing, both when it sends part of a payload. Most plugins give this hook 7 s, and
+// checking the repos can take 5 s of that, so keep the sum under 2 s.
+const SESSION_START_FIRST_BYTE_MS = 1000;
+const SESSION_START_REST_MS = 500;
+
+/** readStdin() for session-start hooks, which run once per session. */
+export function readSessionStartStdin() {
+  return readStdin({
+    idleMs: SESSION_START_FIRST_BYTE_MS,
+    maxAfterFirstByteMs: SESSION_START_REST_MS,
   });
 }
 
