@@ -8,7 +8,7 @@ export const MCP_AGENT_GUARD_VERSION = "1.35.0";
 
 // The version skill governance, Local Shadow and pre-warm run. It can follow
 // the latest release.
-export const GOVERNANCE_AGENT_GUARD_VERSION = "1.40.0";
+export const GOVERNANCE_AGENT_GUARD_VERSION = "1.35.0";
 export const GOVERNANCE_AGENT_GUARD_SPEC = `${AGENT_GUARD_PACKAGE}@${GOVERNANCE_AGENT_GUARD_VERSION}`;
 
 export function resolveAgentGuardSpec() {
