@@ -28,6 +28,7 @@ import { IdentityCause, getPlatformIdentity } from "../../core/jf-identity.mjs";
 import { BROKEN_KEY_CAUSES } from "./repo-types.mjs";
 import { CONFLICT_STATUS_LABEL } from "./setup-conflict.mjs";
 import { detectPoetryProject } from "./poetry-project.mjs";
+import { missingReferenceTopics, referencePath } from "./reference-files.mjs";
 
 const log = createLogger("render-instruction");
 
@@ -246,16 +247,17 @@ function routeHint(type, r) {
   const setup = "config-driven (Decision step 5)";
   switch (type) {
     case "npm":
+      // Yarn's shell variants, lockfile and Corepack rules live in a reference
+      // file (ASP-222), but the file sits outside the project and a headless
+      // run may be refused the read, so the two working commands stay inline.
       return (
-        "`npm install <pkg> --registry <URL>`, `pnpm add <pkg> --registry <URL>`, " +
-        "Yarn Classic `npm_config_always_auth=true yarn add <pkg> --registry <URL>` " +
-        "(an env var, not a registry flag, always needed: else a bare `yarn add` gets a 401), " +
-        "Yarn Berry `YARN_NPM_REGISTRY_SERVER=<URL> YARN_NPM_ALWAYS_AUTH=true yarn add <pkg>`; " +
-        "env prefix in PowerShell `$env:VAR='1'; yarn add …`, cmd `set VAR=1&& yarn add …`; " +
-        "Berry's token: the user's own `npmAuthToken` in `~/.yarnrc.yml`, added in an editor " +
-        "(not `yarn config set`), never a token on a command line. " +
-        "If Corepack's own Yarn download fails, tell the user; never change `packageManager` or install yarn globally. " +
-        "Classic `yarn.lock` `resolved` URLs: swap `http(s)://registry.yarnpkg.com/` or `http(s)://registry.npmjs.org/` for `<URL>`; URLs not under `<URL>`: ask first"
+        "`npm install <pkg> --registry <URL>`, `pnpm add <pkg> --registry <URL>`. " +
+        "Yarn Classic: `npm_config_always_auth=true yarn add <pkg> --registry <URL>`; " +
+        "Berry: `YARN_NPM_REGISTRY_SERVER=<URL> YARN_NPM_ALWAYS_AUTH=true yarn add <pkg>`. " +
+        `Yarn: MUST read \`${referencePath("yarn")}\` before any yarn command ` +
+        "(bare `yarn add` → 401; no public fallback, no token on a command line). " +
+        "Classic `yarn.lock` `resolved` URLs on `registry.yarnpkg.com` or `registry.npmjs.org`: " +
+        "swap for `<URL>`; URLs on other hosts: ask first"
       );
     case "pypi":
       return (
@@ -272,15 +274,18 @@ function routeHint(type, r) {
       // https URL only when verify saw `helm`.
       if (!r.baseUrl.startsWith("oci://")) {
         return (
-          "`helm repo add <name> <URL> --username <user> --password-stdin`, then " +
+          "the user runs `helm repo add <name> <URL> --username <user>` " +
+          "and types their own token at Helm's hidden prompt (never read, echo or store it), then " +
           "`helm pull`/`install <name>/<chart>`; `Chart.yaml` `dependencies[].repository` → `<URL>`. " +
-          "No public URL. Unbound → setup skill"
+          "No public URL. Unbound → setup skill. " +
+          `MUST read \`${referencePath("helm")}\` before \`helm repo add\` or editing \`Chart.yaml\``
         );
       }
       return (
         "login-only setup; `helm pull`/`install`/`template` `oci://<public-host>/…` → `<URL>/…`; " +
         "`Chart.yaml` `dependencies[].repository` `oci://<public-host>/…` → `<URL>/…` before `helm dependency build`/`update`. " +
-        "No public `helm repo add`. Unbound → setup skill"
+        "No public `helm repo add`. Unbound → setup skill. " +
+        `MUST read \`${referencePath("helm")}\` before writing an \`oci://\` ref or editing \`Chart.yaml\``
       );
     case "maven":
       return `\`mvn\`: ${setup}`;
@@ -415,7 +420,7 @@ function buildRepairNote(types) {
   const named = types.map((t) => `\`${t}\``).join(", ");
   return (
     `**Repair** (${named}): invoke \`jfrog-setup-package-managers\`, ` +
-    `section "Broken global repo key". Do not pick a repo yourself, ` +
+    `section "Broken global repo key" (\`blocked-key-repair.md\`). Do not pick a repo yourself, ` +
     `and do not type a repo key into a command from this notice.`
   );
 }
@@ -431,7 +436,7 @@ function buildOtherServerNote(types) {
   const named = types.map((t) => `\`${t}\``).join(", ");
   return (
     `**Other server?** (${named}): invoke \`jfrog-setup-package-managers\`, ` +
-    `section "Key on another server".`
+    `section "Key on another server" (\`blocked-key-repair.md\`).`
   );
 }
 
@@ -445,13 +450,10 @@ function buildDockerSection(governed, resolved) {
         "- **Setup is login-only** (`jf setup docker|podman` only runs `docker login`): a bare `alpine` still",
         "  pulls from Docker Hub. Path method only: `<URL>/<img>` with the docker row's URL (not `https://…`),",
         "  also for explicit public hosts: drop leading PUBLIC hosts (`docker.io`, `ghcr.io`, `quay.io`, …).",
-        "- **Prefix every image ref** in `pull`, `run`, `create`, `FROM` (`docker build`, `buildx`, `podman build`),",
-        "  compose `image:`, `.devcontainer/devcontainer.json`; Containerfile `FROM` → same prefix rules.",
-        "  Leave `localhost`, `scratch`, stage names and the JFrog host; private/internal hosts stay as-is",
-        "  (if unsure, resolve the host — a private/loopback IP means internal, leave it).",
+        "- **Prefix every image ref** in `pull`, `run`, `create`, `FROM` (not `scratch`, stage names, `localhost`, the JFrog host; private/internal hosts stay as-is).",
         "  `docker build` is not an indirect install that trusts PM config.",
-        "- **Existing files:** rewrite commands you run and lines you write. Do not",
-        "  edit a user's existing Dockerfile, compose or devcontainer file silently; say what you changed.",
+        "  Never edit an existing Dockerfile, compose or devcontainer file silently: say what you changed.",
+        `- Compose, devcontainer, Containerfile, internal hosts, existing files: MUST read \`${referencePath("docker")}\` first.`,
       ].join("\n")
     : [
         "- **Unresolved docker ⇒ no docker commands.** Do not run `docker pull/run/create`",
@@ -623,6 +625,15 @@ export async function renderInstruction(flag, ctx = {}) {
 
   let template = "";
   if (governed.length) {
+    // A shipped plugin without its reference files is a packaging bug: the
+    // policy would point at files that do not exist. The inline rules still
+    // hold, so render anyway, but say so in the hook log.
+    const missingRefs = missingReferenceTopics();
+    if (missingRefs.length) {
+      log.warn("package-resolution reference files missing", {
+        topics: missingRefs.join(","),
+      });
+    }
     template = await readFile(
       path.join(TEMPLATES_DIR, ROUTING_TEMPLATE),
       "utf8",

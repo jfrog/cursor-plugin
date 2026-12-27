@@ -54,7 +54,7 @@ export const AGENT_GUARD_BIN_ENV = "JFROG_AGENT_GUARD_BIN";
  * rewrite intentionally fetches `@jfrog/agent-guard@<MCP_AGENT_GUARD_VERSION>`
  * at session start via npx from the public `coding-agents-npm` channel
  * (override the registry with JFROG_AGENT_GUARD_REPO). See
- * .cursor/rules/bundling.mdc.
+ * .claude/rules/bundling.md.
  */
 export const DEFAULT_AGENT_GUARD_NPM_REGISTRY =
   "https://releases.jfrog.io/artifactory/api/npm/coding-agents-npm/";

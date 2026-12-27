@@ -2,11 +2,17 @@
 // settings restrict MCP servers, it tells the user to run /jfrog-migrate-mcps
 // if some MCP does not run Agent Guard MCP_AGENT_GUARD_VERSION. It checks only
 // the files that command changes, and never writes:
-//   <project>/.mcp.json   project MCPs, minus disabledMcpjsonServers
-//   ~/.claude.json        user MCPs, top-level mcpServers
+//   .mcp.json             project MCPs, in the project folder and each folder
+//                         above it, minus disabledMcpjsonServers (migrate
+//                         doesn't change those above the project folder and
+//                         outside the home folder, so the message lists them)
+//   ~/.claude.json        user MCPs (top-level mcpServers) and this project's
+//                         local MCPs (projects[<key>].mcpServers, the default
+//                         of `claude mcp add`; see claudeProjectKeys), minus
+//                         the ones turned off in /mcp (disabledMcpServers)
 //   plugin .mcp.json      files the caller passes
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -187,6 +193,134 @@ function pluginServers(root) {
   return values.length > 0 && values.every(isServer) ? root : {};
 }
 
+/** p's real path, or p when it can't be resolved. */
+function realPathOf(p, realpathFn) {
+  try {
+    return realpathFn(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * The projects keys Claude Code may use for cwd in ~/.claude.json, the current
+ * one first: the git repository's main folder (also from a subfolder or a
+ * linked worktree), then the repository's own folder (Claude Code 2.0 for a
+ * worktree), then cwd, each with / separators (2.1 and later) and the
+ * system's (2.0), for cwd's real path and the path as given (Windows). Same
+ * rule and test cases as Agent Guard's claudeProjectKeys.
+ * @param {string} cwd
+ * @param {{ statFn: typeof statSync, realpathFn: typeof realpathSync, readFn: typeof readFileSync }} fs
+ */
+export function claudeProjectKeys(cwd, { statFn, realpathFn, readFn }) {
+  const real = (p) => realPathOf(p, realpathFn);
+  const toSlash = (p) => (path.sep === "\\" ? p.replaceAll("\\", "/") : p);
+  const keys = [];
+  for (const dir of [real(cwd), path.resolve(cwd)]) {
+    const [main, repo] = gitFolders(dir, { statFn, real, readFn });
+    for (const key of [main, repo, dir]) {
+      for (const form of [toSlash(key), key]) {
+        if (form && !keys.includes(form)) keys.push(form);
+      }
+    }
+  }
+  return keys;
+}
+
+/** The projects key Claude Code writes today for cwd. */
+export function claudeLocalProject(cwd, fs) {
+  return claudeProjectKeys(cwd, fs)[0];
+}
+
+/**
+ * The first of keys that projects has: exactly, or without case on Windows
+ * and macOS, where the file system ignores case. Else keys[0], the key Claude
+ * Code writes today.
+ * @param {string[]} keys
+ * @param {string[]} projects
+ * @param {NodeJS.Platform} platform
+ */
+export function matchProjectKey(keys, projects, platform) {
+  const sorted = [...projects].sort();
+  const ignoreCase = platform === "win32" || platform === "darwin";
+  for (const key of keys) {
+    if (sorted.includes(key)) return key;
+    const lower = key.toLowerCase();
+    const found = ignoreCase && sorted.find((p) => p.toLowerCase() === lower);
+    if (found) return found;
+  }
+  return keys[0];
+}
+
+/** The main folder and the own folder of the git repository dir is in, or "". */
+function gitFolders(dir, { statFn, real, readFn }) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    const dotGit = path.join(d, ".git");
+    let isDir;
+    try {
+      isDir = statFn(dotGit).isDirectory();
+    } catch {
+      if (path.dirname(d) === d) return ["", ""];
+      continue;
+    }
+    return [isDir ? d : gitMainFolder(d, dotGit, { real, readFn }), d];
+  }
+}
+
+/** A linked worktree's main repository folder, else folder. */
+function gitMainFolder(folder, dotGit, { real, readFn }) {
+  try {
+    const line = String(readFn(dotGit, "utf8")).trim();
+    if (!line.startsWith("gitdir:")) return folder;
+    const gitDir = path.resolve(folder, line.slice("gitdir:".length).trim());
+    const common = String(
+      readFn(path.join(gitDir, "commondir"), "utf8"),
+    ).trim();
+    const commonDir = real(path.resolve(gitDir, common));
+    return path.basename(commonDir) === ".git"
+      ? path.dirname(commonDir)
+      : folder;
+  } catch {
+    return folder;
+  }
+}
+
+/**
+ * The project MCPs Claude Code loads: .mcp.json in cwd and in each folder
+ * above its real path. The nearest file wins when two use the same name.
+ * `files` maps each name to its file.
+ * @param {string} cwd
+ * @param {(file: string) => Record<string, unknown>} read
+ */
+function projectMcpServers(cwd, read) {
+  // No prototype, so any MCP name (such as __proto__) is kept.
+  const servers = Object.create(null);
+  const files = Object.create(null);
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    const file = path.join(dir, ".mcp.json");
+    for (const [name, server] of Object.entries(
+      asObject(read(file).mcpServers),
+    )) {
+      if (!Object.hasOwn(servers, name)) {
+        servers[name] = server;
+        files[name] = file;
+      }
+    }
+    if (path.dirname(dir) === dir) return { servers, files };
+  }
+}
+
+/** True when file is inside dir. */
+function isWithin(file, dir) {
+  const relative = path.relative(dir, file);
+  return (
+    relative !== "" &&
+    relative !== ".." &&
+    !relative.startsWith(".." + path.sep) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 /**
  * @param {{
  *   cwd: string,
@@ -197,12 +331,25 @@ function pluginServers(root) {
  *   allowedMcpServers?: unknown[],
  *   locked?: boolean,
  *   readFileSyncFn?: typeof readFileSync,
+ *   statSyncFn?: typeof statSync,
+ *   realpathSyncFn?: typeof realpathSync,
  * }} opts
  * @returns {string[]} the names of the blocked MCPs, sorted: not the pinned
  *   Agent Guard and not allowed by an admin rule (or, when not `locked`, by
  *   a user or project rule)
  */
 export function findBlockedMcps(opts) {
+  return blockedMcps(opts).names;
+}
+
+/**
+ * findBlockedMcps, plus `byHand`: the sorted .mcp.json files above the project
+ * folder (cwd's real path, as migrate's workspace) and outside the home folder
+ * that hold a blocked MCP, which migrate does not change, and `migratable`:
+ * whether migrate changes any blocked MCP.
+ * @param {Parameters<typeof findBlockedMcps>[0] & { platform?: NodeJS.Platform }} opts
+ */
+function blockedMcps(opts) {
   const env = opts.env ?? process.env;
   const home = opts.home ?? homedir();
   const version = opts.version ?? MCP_AGENT_GUARD_VERSION;
@@ -211,7 +358,18 @@ export function findBlockedMcps(opts) {
 
   const configDir = env.CLAUDE_CONFIG_DIR?.trim();
   const claudeJson = read(path.join(configDir || home, ".claude.json"));
-  const thisProject = asObject(claudeJson.projects?.[opts.cwd]);
+  const realpathFn = opts.realpathSyncFn ?? realpathSync;
+  const fs = {
+    statFn: opts.statSyncFn ?? statSync,
+    realpathFn,
+    readFn: opts.readFileSyncFn ?? readFileSync,
+  };
+  const projectKey = matchProjectKey(
+    claudeProjectKeys(opts.cwd, fs),
+    Object.keys(asObject(claudeJson.projects)),
+    opts.platform ?? process.platform,
+  );
+  const thisProject = asObject(claudeJson.projects?.[projectKey]);
 
   const settingsFiles = [
     path.join(configDir || path.join(home, ".claude"), "settings.json"),
@@ -230,19 +388,30 @@ export function findBlockedMcps(opts) {
       ? []
       : settingsFiles.flatMap((file) => asList(read(file).allowedMcpServers))),
   ];
-  const projectServers = read(path.join(opts.cwd, ".mcp.json")).mcpServers;
+  const project = projectMcpServers(realPathOf(opts.cwd, realpathFn), read);
+  const turnedOff = new Set(asList(thisProject.disabledMcpServers));
+  const enabled = (n) => !turnedOff.has(n);
 
   const pluginBlocked = (opts.pluginMcpJsonPaths ?? []).flatMap((file) =>
     blockedNames(pluginServers(read(file)), version, allowed),
   );
-  const blocked = new Set([
-    ...blockedNames(projectServers, version, allowed).filter(
-      (n) => !disabled.has(n),
-    ),
-    ...blockedNames(claudeJson.mcpServers, version, allowed),
+  const projectBlocked = blockedNames(project.servers, version, allowed).filter(
+    (n) => !disabled.has(n) && enabled(n),
+  );
+  const realCwd = realPathOf(opts.cwd, realpathFn);
+  const realHome = realPathOf(home, realpathFn);
+  const isByHand = (f) => !isWithin(f, realCwd) && !isWithin(f, realHome);
+  const byHand = [
+    ...new Set(projectBlocked.map((n) => project.files[n]).filter(isByHand)),
+  ].sort();
+  const migratable = new Set([
+    ...projectBlocked.filter((n) => !isByHand(project.files[n])),
+    ...blockedNames(claudeJson.mcpServers, version, allowed).filter(enabled),
+    ...blockedNames(thisProject.mcpServers, version, allowed).filter(enabled),
     ...pluginBlocked,
   ]);
-  return [...blocked].sort();
+  const names = [...new Set([...migratable, ...projectBlocked])].sort();
+  return { names, byHand, migratable: migratable.size > 0 };
 }
 
 /** Where Claude Code reads file-based managed settings on each platform. */
@@ -319,6 +488,14 @@ export function readAdminMcpPolicy(opts) {
 
 export const BLOCKED_MCPS_MESSAGE = `JFrog: some MCP servers may be blocked by your admin's policy. Run ${MIGRATE_COMMAND} to secure them with JFrog Agent Guard.`;
 
+/** The line added for .mcp.json files outside the home folder, which migrate does not change. */
+export const byHandMessage = (files) =>
+  ` ${MIGRATE_COMMAND} doesn't change files outside your home folder; change these by hand: ${files.join(", ")}.`;
+
+/** The message when every blocked MCP is in such a file, so migrate has nothing to change. */
+export const byHandOnlyMessage = (files) =>
+  `JFrog: some MCP servers may be blocked by your admin's policy. They're in .mcp.json files outside your home folder, which ${MIGRATE_COMMAND} doesn't change; change these by hand: ${files.join(", ")}.`;
+
 /**
  * SessionStart hook stdout: a systemMessage when the admin restricts MCP
  * servers and some MCP is blocked, otherwise "".
@@ -327,14 +504,14 @@ export const BLOCKED_MCPS_MESSAGE = `JFrog: some MCP servers may be blocked by y
 export function sessionStartOutput(opts) {
   const policy = readAdminMcpPolicy(opts);
   if (!policy.restricts) return "";
-  if (
-    findBlockedMcps({
-      ...opts,
-      allowedMcpServers: policy.allowed,
-      locked: policy.locked,
-    }).length === 0
-  ) {
-    return "";
-  }
-  return JSON.stringify({ systemMessage: BLOCKED_MCPS_MESSAGE });
+  const { names, byHand, migratable } = blockedMcps({
+    ...opts,
+    allowedMcpServers: policy.allowed,
+    locked: policy.locked,
+  });
+  if (names.length === 0) return "";
+  const message = !migratable
+    ? byHandOnlyMessage(byHand)
+    : BLOCKED_MCPS_MESSAGE + (byHand.length > 0 ? byHandMessage(byHand) : "");
+  return JSON.stringify({ systemMessage: message });
 }
