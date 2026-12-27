@@ -42,7 +42,7 @@ Before installing, make sure you have:
 
 ### Install the Cursor plugin
 
-Use either the marketplace link from the [Configure Cursor](https://docs.jfrog.com/ai-ml/docs/configure-cursor) documentation or Cursor's UI:
+Use either the [JFrog plugin page](https://cursor.com/marketplace/jfrog) in Cursor's marketplace or Cursor's UI:
 
 1. Open **Cursor**.
 2. Open **Cursor Settings** and select **Plugins**.
