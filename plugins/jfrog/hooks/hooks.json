@@ -9,6 +9,10 @@
       {
         "command": "node \"./scripts/cursor-align-mcp-json.mjs\" session-start",
         "timeout": 60
+      },
+      {
+        "command": "node \"./scripts/cursor-notice-rule.mjs\"",
+        "timeout": 5
       }
     ],
     "beforeSubmitPrompt": [
