@@ -6,7 +6,7 @@
 // Cursor sessionStart hook: adds the Agent Guard notice rule
 // (rules/jfrog-agent-guard-notices.mdc) to the session's context.
 //
-// Cursor puts the warn notice that agent-guard returns on postToolUse inside
+// Cursor puts the warn notice that agent-guard returns on preToolUse inside
 // the Read's result, where the model treats it as file content unless a rule
 // says otherwise. The plugin ships that rule under rules/, but the Cursor CLI
 // does not load a plugin's rules, so this hook sends the same text as
@@ -35,7 +35,7 @@ export const RULE_PATH = path.join(
  * @returns {string}
  */
 export function ruleBody(text) {
-  return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+  return text.replace(/^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/, "").trim();
 }
 
 /**

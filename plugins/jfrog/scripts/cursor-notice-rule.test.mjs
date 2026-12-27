@@ -3,24 +3,39 @@
 // https://www.apache.org/licenses/LICENSE-2.0
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { RULE_PATH, ruleBody, sessionStartAnswer } from "./cursor-notice-rule.mjs";
+import { ruleBody, sessionStartAnswer } from "./cursor-notice-rule.mjs";
+
+const SCRIPT = fileURLToPath(new URL("./cursor-notice-rule.mjs", import.meta.url));
 
 test("sends the shipped rule's body, without its front matter", () => {
-  const answer = JSON.parse(sessionStartAnswer());
-  const body = answer.additional_context;
+  const body = JSON.parse(sessionStartAnswer()).additional_context;
   assert.ok(body.startsWith("JFrog Agent Guard is the governance hook"));
   assert.ok(!body.includes("alwaysApply"));
-  assert.equal(body, readFileSync(RULE_PATH, "utf8").split("---\n").slice(2).join("---\n").trim());
+});
+
+test("prints the answer when run as the hook", () => {
+  const out = execFileSync(process.execPath, [SCRIPT], { encoding: "utf8" });
+  assert.equal(out, sessionStartAnswer());
+  assert.ok(JSON.parse(out).additional_context);
 });
 
 test("strips only the leading front matter", () => {
-  assert.equal(ruleBody("---\na: 1\n---\nBody\n---\nkept\n"), "Body\n---\nkept");
-  assert.equal(ruleBody("No front matter"), "No front matter");
+  for (const [name, text, body] of [
+    ["LF", "---\na: 1\n---\nBody\n---\nkept\n", "Body\n---\nkept"],
+    ["CRLF", "---\r\na: 1\r\n---\r\nBody\r\n", "Body"],
+    ["empty block", "---\n---\nBody\n", "Body"],
+    ["block at end of file", "---\na: 1\n---", ""],
+    ["no front matter", "No front matter", "No front matter"],
+  ]) {
+    assert.equal(ruleBody(text), body, name);
+  }
 });
 
 test("answers {} when the rule file is missing or empty", () => {
