@@ -4,14 +4,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { GOVERNANCE_AGENT_GUARD_SPEC } from "../plugins/jfrog/modules/core/agent-guard-version.mjs";
-import { checkNoticeRule, run, SHIPPED_RULE } from "./validate-notice-rule.mjs";
+import { checkNoticeRule, RELEASES_REGISTRY, run, SHIPPED_RULE } from "./validate-notice-rule.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./validate-notice-rule.mjs", import.meta.url));
 const SPEC = "@jfrog/agent-guard@9.9.9";
@@ -64,14 +64,17 @@ test("the CLI packs the pinned governance version and exits 1 on drift, 0 on a m
 });
 
 // A fake npm first on PATH hands the script a prepared tarball, so the real entry point runs offline.
-test("run as a script, it exits 1 on drift", { skip: process.platform === "win32" }, () => {
+test("run as a script, it packs the pinned version from the releases registry and exits 1 on drift", { skip: process.platform === "win32" }, (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "notice-rule-cli-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const argsFile = path.join(root, "npm-args");
   mkdirSync(path.join(root, "package", "cursor"), { recursive: true });
   writeFileSync(path.join(root, "package", "cursor", "jfrog-agent-guard-notices.mdc"), `${shipped}extra\n`);
   spawnSync("tar", ["-czf", path.join(root, "pkg.tgz"), "-C", root, "package"]);
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "npm"), `#!/bin/sh
+printf '%s\\n' "$@" > "${argsFile}"
 while [ "$#" -gt 0 ]; do [ "$1" = --pack-destination ] && dest="$2"; shift; done
 cp "${path.join(root, "pkg.tgz")}" "$dest/pkg.tgz" && echo '[{"filename":"pkg.tgz"}]'
 `);
@@ -82,4 +85,6 @@ cp "${path.join(root, "pkg.tgz")}" "$dest/pkg.tgz" && echo '[{"filename":"pkg.tg
   });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /differs from @jfrog\/agent-guard@/);
+  const args = readFileSync(argsFile, "utf8").split("\n");
+  assert.deepEqual(args.slice(0, 4), ["pack", GOVERNANCE_AGENT_GUARD_SPEC, "--registry", RELEASES_REGISTRY]);
 });
