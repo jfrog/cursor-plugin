@@ -87,6 +87,10 @@ jobs:
       - name: Validate skill governance before releasing
         run: node scripts/validate-skill-governance.mjs
 
+      # Same reason again: the notices rule must match the pinned Agent Guard on the commit released.
+      - name: Check the notices rule against the pinned Agent Guard before releasing
+        run: node scripts/validate-notice-rule.mjs
+
       # Tracked files at HEAD only, so nothing left on the runner can end up in the zip.
       - name: Package release artifact
         run: git archive --format=zip --output=release.zip HEAD -- ':(exclude).github'

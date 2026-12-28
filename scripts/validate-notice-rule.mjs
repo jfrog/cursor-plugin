@@ -12,9 +12,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { GOVERNANCE_AGENT_GUARD_SPEC } from "../plugins/jfrog/modules/core/agent-guard-version.mjs";
+import { isMainEntry } from "../plugins/jfrog/modules/core/entry.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RELEASES_REGISTRY = "https://releases.jfrog.io/artifactory/api/npm/coding-agents-npm/";
@@ -48,13 +49,16 @@ function packAndExtract(spec, dir) {
   return path.join(dir, "package");
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Packs the pinned version, compares, prints the result and returns the exit code.
+export function run(pack = packAndExtract) {
   const dir = mkdtempSync(path.join(tmpdir(), "notice-rule-"));
   try {
-    const result = checkNoticeRule(packAndExtract(GOVERNANCE_AGENT_GUARD_SPEC, dir), SHIPPED_RULE, GOVERNANCE_AGENT_GUARD_SPEC);
+    const result = checkNoticeRule(pack(GOVERNANCE_AGENT_GUARD_SPEC, dir), SHIPPED_RULE, GOVERNANCE_AGENT_GUARD_SPEC);
     console.log(result.message);
-    process.exitCode = result.ok ? 0 : 1;
+    return result.ok ? 0 : 1;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+if (isMainEntry(import.meta.url)) process.exitCode = run();

@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { checkNoticeRule, SHIPPED_RULE } from "./validate-notice-rule.mjs";
+import { GOVERNANCE_AGENT_GUARD_SPEC } from "../plugins/jfrog/modules/core/agent-guard-version.mjs";
+import { checkNoticeRule, run, SHIPPED_RULE } from "./validate-notice-rule.mjs";
 
 const SPEC = "@jfrog/agent-guard@9.9.9";
 const shipped = readFileSync(SHIPPED_RULE, "utf8");
@@ -37,9 +38,23 @@ test("fails on drift, naming the first differing line", () => {
     ["changed line", shipped.replace(/\n/, "\nedited\n"), 2],
     ["extra trailing line", `${shipped}extra\n`, shipped.split("\n").length],
     ["missing trailing line", shipped.slice(0, shipped.lastIndexOf("\n", shipped.length - 2) + 1), shipped.split("\n").length - 1],
+    ["plugin has one more line", shipped.slice(0, -1), shipped.split("\n").length],
   ]) {
     const result = checkNoticeRule(packageWith(rule), SHIPPED_RULE, SPEC);
     assert.equal(result.ok, false, name);
     assert.match(result.message, new RegExp(`at line ${line}\\.`), name);
+  }
+});
+
+test("the CLI packs the pinned governance version and exits 1 on drift, 0 on a match", (t) => {
+  t.mock.method(console, "log", () => {});
+  for (const [rule, code] of [[`${shipped}extra\n`, 1], [shipped, 0]]) {
+    const specs = [];
+    const exitCode = run((spec) => {
+      specs.push(spec);
+      return packageWith(rule);
+    });
+    assert.equal(exitCode, code);
+    assert.deepEqual(specs, [GOVERNANCE_AGENT_GUARD_SPEC]);
   }
 });
