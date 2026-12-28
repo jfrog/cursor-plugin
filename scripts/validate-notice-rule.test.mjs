@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { GOVERNANCE_AGENT_GUARD_SPEC } from "../plugins/jfrog/modules/core/agent-guard-version.mjs";
-import { checkNoticeRule, RELEASES_REGISTRY, run, SHIPPED_RULE } from "./validate-notice-rule.mjs";
+import { checkNoticeRule, run, SHIPPED_RULE } from "./validate-notice-rule.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./validate-notice-rule.mjs", import.meta.url));
 const SPEC = "@jfrog/agent-guard@9.9.9";
@@ -86,5 +86,5 @@ cp "${path.join(root, "pkg.tgz")}" "$dest/pkg.tgz" && echo '[{"filename":"pkg.tg
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /differs from @jfrog\/agent-guard@/);
   const args = readFileSync(argsFile, "utf8").split("\n");
-  assert.deepEqual(args.slice(0, 4), ["pack", GOVERNANCE_AGENT_GUARD_SPEC, "--registry", RELEASES_REGISTRY]);
+  assert.deepEqual(args.slice(0, 4), ["pack", GOVERNANCE_AGENT_GUARD_SPEC, "--registry", "https://releases.jfrog.io/artifactory/api/npm/coding-agents-npm/"]);
 });

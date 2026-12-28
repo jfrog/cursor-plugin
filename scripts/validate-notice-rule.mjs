@@ -18,7 +18,7 @@ import { GOVERNANCE_AGENT_GUARD_SPEC } from "../plugins/jfrog/modules/core/agent
 import { isMainEntry } from "../plugins/jfrog/modules/core/entry.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const RELEASES_REGISTRY = "https://releases.jfrog.io/artifactory/api/npm/coding-agents-npm/";
+const RELEASES_REGISTRY = "https://releases.jfrog.io/artifactory/api/npm/coding-agents-npm/";
 const RULE_NAME = "jfrog-agent-guard-notices.mdc";
 export const SHIPPED_RULE = path.join(repoRoot, "plugins", "jfrog", "rules", RULE_NAME);
 
