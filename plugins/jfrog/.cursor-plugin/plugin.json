@@ -34,9 +34,7 @@
         "description": "Your JFrog host without https://, for example mycompany.jfrog.io"
       }
     },
-    "required": [
-      "JFROG_PLATFORM_URL"
-    ]
+    "required": ["JFROG_PLATFORM_URL"]
   },
   "hooks": "hooks/hooks.json"
 }
