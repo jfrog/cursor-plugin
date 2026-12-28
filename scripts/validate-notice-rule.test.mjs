@@ -3,14 +3,17 @@
 // https://www.apache.org/licenses/LICENSE-2.0
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { GOVERNANCE_AGENT_GUARD_SPEC } from "../plugins/jfrog/modules/core/agent-guard-version.mjs";
 import { checkNoticeRule, run, SHIPPED_RULE } from "./validate-notice-rule.mjs";
 
+const SCRIPT = fileURLToPath(new URL("./validate-notice-rule.mjs", import.meta.url));
 const SPEC = "@jfrog/agent-guard@9.9.9";
 const shipped = readFileSync(SHIPPED_RULE, "utf8");
 
@@ -47,8 +50,8 @@ test("fails on drift, naming the first differing line", () => {
 });
 
 test("the CLI packs the pinned governance version and exits 1 on drift, 0 on a match", (t) => {
-  t.mock.method(console, "log", () => {});
-  for (const [rule, code] of [[`${shipped}extra\n`, 1], [shipped, 0]]) {
+  const log = t.mock.method(console, "log", () => {});
+  for (const [rule, code, message] of [[`${shipped}extra\n`, 1, /differs from/], [shipped, 0, /matches/]]) {
     const specs = [];
     const exitCode = run((spec) => {
       specs.push(spec);
@@ -56,5 +59,27 @@ test("the CLI packs the pinned governance version and exits 1 on drift, 0 on a m
     });
     assert.equal(exitCode, code);
     assert.deepEqual(specs, [GOVERNANCE_AGENT_GUARD_SPEC]);
+    assert.match(log.mock.calls.at(-1).arguments[0], message);
   }
+});
+
+// A fake npm first on PATH hands the script a prepared tarball, so the real entry point runs offline.
+test("run as a script, it exits 1 on drift", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(path.join(tmpdir(), "notice-rule-cli-"));
+  mkdirSync(path.join(root, "package", "cursor"), { recursive: true });
+  writeFileSync(path.join(root, "package", "cursor", "jfrog-agent-guard-notices.mdc"), `${shipped}extra\n`);
+  spawnSync("tar", ["-czf", path.join(root, "pkg.tgz"), "-C", root, "package"]);
+  const bin = path.join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "npm"), `#!/bin/sh
+while [ "$#" -gt 0 ]; do [ "$1" = --pack-destination ] && dest="$2"; shift; done
+cp "${path.join(root, "pkg.tgz")}" "$dest/pkg.tgz" && echo '[{"filename":"pkg.tgz"}]'
+`);
+  chmodSync(path.join(bin, "npm"), 0o755);
+  const result = spawnSync(process.execPath, [SCRIPT], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /differs from @jfrog\/agent-guard@/);
 });
