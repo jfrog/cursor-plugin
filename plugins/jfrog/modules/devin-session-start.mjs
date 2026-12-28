@@ -18,7 +18,7 @@ import {
   agentsConfigLoadWarnings,
 } from "./core/agents-config.mjs";
 import {
-  readStdin,
+  readSessionStartStdin,
   parseSessionId,
   detectHarness,
   parseWorkspaceRoots,
@@ -61,7 +61,8 @@ async function main() {
   }
 
   const startedAtMs = Date.now();
-  const stdinRaw = await readStdin();
+  const stdinRaw = await readSessionStartStdin();
+  const stdinMs = Date.now() - startedAtMs;
   const harness = detectHarness(stdinRaw);
   if (harness && harness !== HARNESS_ID) {
     setLogContext({ ide: HARNESS_ID, sessionId: parseSessionId(stdinRaw) });
@@ -69,6 +70,7 @@ async function main() {
       expected: HARNESS_ID,
       detected: harness,
       adapter: "devin-session-start",
+      stdinMs,
     });
     writeNoOp();
     return;
@@ -92,6 +94,7 @@ async function main() {
     sessionId,
     workspaceRoots,
     startedAtMs,
+    stdinMs,
   });
   writeStdout(formatSessionStartStdout(text));
 }

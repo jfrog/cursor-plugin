@@ -1,7 +1,7 @@
 {
   "name": "jfrog",
   "displayName": "JFrog Platform",
-  "version": "0.7.17",
+  "version": "0.7.18",
   "description": "Manage artifacts, check packages for security risks, and install dependencies through your own JFrog Artifactory",
   "author": {
     "name": "JFrog Ltd.",
@@ -34,7 +34,9 @@
         "description": "Your JFrog host without https://, for example mycompany.jfrog.io"
       }
     },
-    "required": ["JFROG_PLATFORM_URL"]
+    "required": [
+      "JFROG_PLATFORM_URL"
+    ]
   },
   "hooks": "hooks/hooks.json"
 }
