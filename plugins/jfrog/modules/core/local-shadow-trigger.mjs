@@ -37,7 +37,7 @@ import { fileURLToPath } from "node:url";
 import { buildLaunch } from "./claude-launch.mjs";
 import { bundledNpxCli } from "./enforce-skill.mjs";
 import { isMainEntry } from "./entry.mjs";
-import { detectHarness, readStdin } from "./io.mjs";
+import { detectHarness, readSessionStartStdin, readStdin } from "./io.mjs";
 import {
   getPlatformIdentity,
   IdentityCause,
@@ -488,7 +488,9 @@ export function shouldTrigger(input) {
 
 if (isMainEntry(import.meta.url)) {
   const trigger = process.argv[2];
-  readStdin()
+  // Every prompt runs this too, so only session start gets the longer wait.
+  const read = trigger === "session_start" ? readSessionStartStdin : readStdin;
+  read()
     .then((input) => {
       const payload = parsePayload(input);
       return (
