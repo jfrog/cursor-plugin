@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "JFrog Platform plugins for Cursor",
-    "version": "0.7.19",
+    "version": "0.7.20",
     "pluginRoot": "plugins"
   },
   "plugins": [

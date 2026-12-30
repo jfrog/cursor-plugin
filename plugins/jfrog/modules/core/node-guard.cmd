@@ -26,6 +26,7 @@ rem script. --session-start: see node-guard.sh
 rem (Copilot and Claude-format hosts only, package-resolution SessionStart only).
 rem Keep the JSON message free of cmd special characters: ampersand, pipe,
 rem angle brackets, caret, percent and exclamation mark.
+rem No apostrophe either: node-guard.sh holds the same text in single quotes.
 setlocal
 set "min_node=20"
 rem Save the folder first: shift also moves %%0, so %%~dp0 is wrong after it.
@@ -47,7 +48,7 @@ exit /b %errorlevel%
 
 :failopen
 if not defined session_start goto noop
-echo {"additionalContext":"Start your first reply in this session with this line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Start your first reply in this session with this line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js."}}
+echo {"additionalContext":"Before you call any tool, start your first reply in this session with the warning line at the end of this message, then continue with the request in the same turn, including any skill or command it names. The warning does not answer the request, so do not stop after it. If Node.js 20 or later gets installed before you have shown the warning, do not show the warning. Tell the user instead that JFrog governance stays off until they restart the IDE (or start it from a terminal). The warning line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Before you call any tool, start your first reply in this session with the warning line at the end of this message, then continue with the request in the same turn, including any skill or command it names. The warning does not answer the request, so do not stop after it. If Node.js 20 or later gets installed before you have shown the warning, do not show the warning. Tell the user instead that JFrog governance stays off until they restart the IDE (or start it from a terminal). The warning line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js."}}
 exit /b 0
 
 :noop
