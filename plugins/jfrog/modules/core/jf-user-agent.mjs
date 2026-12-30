@@ -20,7 +20,7 @@ import { spawnJfSync } from "./jf-process.mjs";
 // Plugin sync stamps this literal with the release semver (jfrog-sync-modules.py
 // stamp). Only `modules/` is vendored, so nothing outside this tree is readable
 // at runtime. Unstamped trees (this repo, local dev) report 0.0.0.
-const PKG_VERSION = "0.31.0";
+const PKG_VERSION = "0.32.0";
 
 /** Hooks release semver stamped at plugin sync ("0.0.0" when unstamped). */
 export function hooksPackageVersion() {
@@ -151,17 +151,10 @@ function foldAgentName(raw) {
 }
 
 // Same rule as skills `knownAgentKey`, for the one name hooks need: hyphens and
-// underscores are equal, "_<digit>…" is dropped, and from a value that ends in
-// "_agent" the underscore-separated parts are dropped from the end.
+// underscores are equal and "_<digit>…" is dropped. Other values stay whole.
 function isCopilotVSCodeName(raw) {
-  let name = foldAgentName(raw).replace(/_[0-9].*$/s, "");
-  const hasSurface = name.endsWith("_agent");
-  while (name.replaceAll("_", "-") !== COPILOT_VSCODE_PLUGIN_ALIAS) {
-    const cut = name.lastIndexOf("_");
-    if (!hasSurface || cut < 0) return false;
-    name = name.slice(0, cut);
-  }
-  return true;
+  const name = foldAgentName(raw).replace(/_[0-9].*$/s, "");
+  return name.replaceAll("_", "-") === COPILOT_VSCODE_PLUGIN_ALIAS;
 }
 
 function isCopilotVSCodePluginAlias(env) {

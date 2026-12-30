@@ -9,13 +9,18 @@
 #
 # Without a usable node it prints {} (no-op). With --session-start it prints
 # SessionStart additionalContext instead: an exact line the agent must open its
-# first reply with, saying JFrog governance is off. Copilot shows hook output to
-# the model only, so the agent is the way the warning reaches the user. The text
-# is sent twice: top-level additionalContext is what the Copilot runtime reads
-# (tested in VS Code on Windows), hookSpecificOutput is the Claude-format
-# equivalent. Cursor reads additional_context, so the flag shows nothing there:
-# use it for Copilot and Claude-format hosts only, and on the package-resolution
-# SessionStart hook only (one warning per session).
+# first reply with, saying JFrog governance is off. It also tells the agent to go
+# on with the request: without that, a first message of /jfrog:jfrog-init could
+# end at the warning, before init installs Node.js. An agent that writes nothing
+# until init ends must replace the warning with a restart note: Node.js is
+# installed by then, but hooks run without it until the IDE restarts.
+# Copilot shows hook output to the model only, so the agent is the way the
+# warning reaches the user. The text is sent twice: top-level additionalContext
+# is what the Copilot runtime reads (tested in VS Code on Windows),
+# hookSpecificOutput is the Claude-format equivalent. Cursor reads
+# additional_context, so the flag shows nothing there: use it for Copilot and
+# Claude-format hosts only, and on the package-resolution SessionStart hook only
+# (one warning per session).
 #
 # enforce-skill.mjs fails open on its own, but not when node itself is missing:
 # the hook command fails before any JavaScript runs. Copilot's runtime denies a
@@ -59,7 +64,7 @@ else
 fi
 
 if [ -n "$session_start" ]; then
-  printf '%s' '{"additionalContext":"Start your first reply in this session with this line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Start your first reply in this session with this line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js."}}'
+  printf '%s' '{"additionalContext":"Before you call any tool, start your first reply in this session with the warning line at the end of this message, then continue with the request in the same turn, including any skill or command it names. The warning does not answer the request, so do not stop after it. If Node.js 20 or later gets installed before you have shown the warning, do not show the warning. Tell the user instead that JFrog governance stays off until they restart the IDE (or start it from a terminal). The warning line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Before you call any tool, start your first reply in this session with the warning line at the end of this message, then continue with the request in the same turn, including any skill or command it names. The warning does not answer the request, so do not stop after it. If Node.js 20 or later gets installed before you have shown the warning, do not show the warning. Tell the user instead that JFrog governance stays off until they restart the IDE (or start it from a terminal). The warning line, word for word: JFrog: Node.js 20 or later was not found, so JFrog governance (skill checks, package routing, MCP checks) is off. Run /jfrog-init to install Node.js 20 or later, then restart the IDE (or start it from a terminal) so it sees Node.js."}}'
 else
   printf '{}'
 fi
